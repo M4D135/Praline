@@ -61,6 +61,7 @@ pub struct Actor {
     warmth: f32,
     target: [f32; 2],
     blend: crate::limbs::blend::Blend,
+    ginger: Option<crate::limbs::gait::roux::Transfer>,
     m: [f32; 944],
     buf: Vec<u8>,
     short: bool,
@@ -150,6 +151,7 @@ impl Actor {
                 warmth: 0.6,
                 target: [48., 44.],
                 blend: Default::default(),
+                ginger: (p.id == "Roux").then(Default::default),
                 m,
                 buf: vec![0; 768 * 768 * 4],
                 short: p.body == "Roux",
@@ -192,6 +194,32 @@ impl Actor {
         } else {
             t
         };
+        let restart = t < self.previous_phase
+            && matches!(
+                clip,
+                "arch"
+                    | "nuzzle"
+                    | "recoil"
+                    | "flick"
+                    | "belly"
+                    | "groom"
+                    | "swat"
+                    | "catch"
+                    | "reach"
+                    | "rub"
+                    | "embrace"
+            );
+        self.previous_phase = t;
+        if self.last != clip || restart {
+            self.motion = crate::limbs::Accent::sample(&mut self.motion_rng, self.warmth);
+            self.blend.begin(&self.m, &self.last, clip);
+            if let Some(transfer) = &mut self.ginger {
+                transfer.begin(&mut self.blend, &self.last, clip, dt, self.stride);
+            }
+            self.last = clip.into();
+        }
+        let travel = t;
+        let t = self.ginger.as_ref().map_or(t, |g| g.phase(t));
         let time = if clip == "groom" {
             // Use only the sit-down of the source take. The head and paws
             // are choreographed together by the live grooming controller.
@@ -241,27 +269,6 @@ impl Actor {
             *v += ((next - *v) * follow).clamp(-dt * 380., dt * 380.);
         }
         let aim = self.target;
-        let restart = t < self.previous_phase
-            && matches!(
-                clip,
-                "arch"
-                    | "nuzzle"
-                    | "recoil"
-                    | "flick"
-                    | "belly"
-                    | "groom"
-                    | "swat"
-                    | "catch"
-                    | "reach"
-                    | "rub"
-                    | "embrace"
-            );
-        self.previous_phase = t;
-        if self.last != clip || restart {
-            self.motion = crate::limbs::Accent::sample(&mut self.motion_rng, self.warmth);
-            self.blend.begin(&self.m, &self.last, clip);
-            self.last = clip.into();
-        }
         let f = self.blend.advance(&self.m, dt);
         crate::limbs::blend::sample(&mut self.m, &self.poses[at..], count, phase);
         self.blend.camera(&mut self.m, f);
@@ -322,7 +329,15 @@ impl Actor {
                 | "recoil"
                 | "turn"
         ) {
-            crate::limbs::gait::place(m, self.short, clip, t, self.stride, self.motion);
+            crate::limbs::gait::place_profile(
+                m,
+                self.short,
+                clip,
+                t,
+                self.stride,
+                self.motion,
+                self.ginger.is_some(),
+            );
         } else {
             crate::limbs::solve(
                 m,
@@ -350,10 +365,16 @@ impl Actor {
                 m[i * 16..][..16].copy_from_slice(&moved.to_cols_array());
             }
         }
-        if self.short {
+        if self.short
+            && (self.ginger.is_none() || !matches!(clip, "walk" | "stalk" | "run" | "sprint"))
+        {
             crate::limbs::support_neck(m);
         }
-        self.blend.apply(m);
+        if let Some(transfer) = &mut self.ginger {
+            transfer.apply(&self.blend, m, travel, f);
+        } else {
+            self.blend.apply(m);
+        }
         let pads = crate::limbs::gait::pads(self.short);
         // Through take-off and landing the lowest pad fixes the ground plane.
         // Do not let a strand or a swinging tail act as a fifth leg.

@@ -138,6 +138,14 @@ impl Blend {
         }
     }
 
+    pub fn start_pose(&self) -> &[f32] {
+        &self.source
+    }
+
+    pub fn extend(&mut self, seconds: f32) {
+        self.duration = self.duration.max(seconds);
+    }
+
     pub fn advance(&mut self, last: &[f32], dt: f32) -> f32 {
         // On the first tick of a turn exit, the source has already been
         // mirrored. Keep that same coordinate frame if interrupted again.

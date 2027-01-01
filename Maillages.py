@@ -76,7 +76,81 @@ def anatomy(p, profile, cat):
         Z += mass*(.026*bib-.008*mane)
         Y += mass*(-.022*bib+.013*mane)
         X += mass*x*(.097*bib+.062*mane)
-    return q
+    return ginger_forequarters(q) if ginger else q
+
+
+def ginger_forequarters(q):
+    """Shape the short coat over the shoulder, elbow, carpus and pads."""
+    x, y, z = q.T
+    side = np.tanh(x*68)
+    upper = ramp(.195, .285, z)*ramp(.415, .275, y)
+    limb = upper*ramp(.266, .195, y)
+    wrist = np.exp(-((y-.084)/.058)**2)
+    elbow = np.exp(-((y-.199)/.046)**2)
+    # The ulna is widest by the elbow, the toes fan out below the carpus.
+    shaft = limb*ramp(.033, .089, y)
+    axis = .369-.041*ramp(.085, .231, y)
+    breadth = .069+.008*elbow
+    X, Y, Z = q.copy().T
+    X -= (x-side*breadth)*shaft*(.11+.045*wrist)
+    Z -= (z-axis)*shaft*(.115+.096*elbow)
+    Z -= .007*elbow*limb
+    pad = limb*ramp(.059, .023, y)*ramp(.366, .413, z)
+    digit = x-side*.068
+    X += digit*pad*.09
+    Y -= pad*.004*ramp(.002, .025, y)
+    Z += pad*(.0038-.006*ramp(.01, .034, abs(digit)))
+    # Sculpt two mobile shoulder caps around a single fixed sternum.
+    # The axillary fold sweeps back onto the ribs, clear of the elbow.
+    outer = ramp(.028, .092, abs(x))
+    hollow = np.exp(-((y-.223)/.052)**2-((z-.25)/.057)**2)
+    blade = np.exp(-((z-.282+.46*(y-.332))/.067)**2-((y-.357)/.084)**2)
+    X += side*outer*(.003*blade-.007*hollow)
+    Y += .016*hollow*(1.-.63*outer)
+    Z += upper*(.011*outer*ramp(.21, .312, y)-.006*(1.-outer))
+    # Continue the dorsal line into the occiput. Taper the white bib
+    # towards the mandible instead of leaving a shelf behind the jaw.
+    crest = np.exp(-((z-.267)/.087)**2-((y-.475)/.068)**2)
+    throat = np.exp(-((z-.409)/.052)**2-((y-.377)/.062)**2)
+    occiput = np.exp(-((z-.342)/.047)**2-((y-.539)/.053)**2)
+    Y += -.009*crest+.012*occiput+.004*throat
+    Z -= .005*crest+.016*throat
+    X += x*(.052*crest-.056*throat)
+    return np.column_stack((X, Y, Z))
+
+
+def ginger_weights(skin, p):
+    # Repaint on the welded rest surface. Both UV copies must have exactly
+    # the same influences. The elbow flexes at y=.208, not at the armpit.
+    x, y, z = p.T
+    patch = ramp(.174, .254, z)*ramp(.42, .349, y)*ramp(.023, .054, y)
+    keep = patch > 0
+    x, y, z = p[keep].T
+    front = ramp(.192, .279, z)
+    outside = ramp(.006, .064, abs(x))
+    upper = ramp(.386, .249, y)*outside
+    free = ramp(.259, .196, y)
+    leg = front*(upper+(1-upper)*free)*ramp(.003, .037, abs(x))
+    radius = ramp(.248, .169, y)
+    toes = ramp(.081, .037, y)
+    joint = np.where(x < 0, 23, 17)
+    # Interpolate just the boundary of the painted region into the
+    # original spine and foot weights. Keep at most four influences.
+    ids = np.column_stack((np.full(len(x),15), joint, joint+1, joint+3))
+    weights = np.column_stack((1-leg, leg*(1-radius), leg*radius*(1-toes), leg*radius*toes))
+    mix_skin(skin, keep, ids, weights, patch[keep, None])
+
+
+def mix_skin(skin, keep, ids, weights, mix):
+    n = len(weights)
+    combined = np.zeros((n, 55), 'f4')
+    row = np.arange(n)[:, None]
+    np.add.at(combined, (row, skin["j"][keep]), skin["w"][keep]*(1-mix))
+    np.add.at(combined, (row, ids), weights*mix)
+    ids = np.argsort(-combined, axis=1)[:, :4]
+    w = combined[row, ids]
+    skin["j"][keep] = ids
+    skin["w"][keep] = w/w.sum(axis=1, keepdims=True)
 
 
 def surface(v, faces, p, profile, cat):
@@ -153,6 +227,8 @@ def studio(obj, source, v, offsets, cat, root):
     p = positions(obj.data)
     long = cat["body"] == "Maine"
     skin = v[source].copy()
+    if cat["id"] == "Roux":
+        ginger_weights(skin, p)
     # The short coat uses FERRO's procedural neck. Give the edit rig the
     # same two successive rotations instead of attaching skull to chest.
     if not long:
@@ -162,9 +238,18 @@ def studio(obj, source, v, offsets, cat, root):
         along = .74*(y-.37)+.67*(z-.32)
         a = .14*mask + .86*ramp(-.035, .187, along)*ramp(.142, .266, z)*ramp(.254, .35, y)
         sel = a > 0
-        skin["j"][sel] = [15, 28, 29, 0]
-        skin["w"][sel] = np.column_stack((np.maximum(1-2*a, 0), 1-abs(2*a-1),
-                                         np.maximum(2*a-1, 0), a*0))[sel]
+        if cat["id"] == "Roux":
+            # Keep the moving blades underneath the lower cervical rings,
+            # just as in the dual-quaternion pass in chat.metal.
+            ring = a[sel]
+            mix = np.minimum(2*ring, 1)
+            head = np.maximum(2*ring-1, 0)
+            weights = np.column_stack((1-head, head))
+            mix_skin(skin, sel, np.array([28, 29]), weights, mix[:, None])
+        else:
+            skin["j"][sel] = [15, 28, 29, 0]
+            skin["w"][sel] = np.column_stack((np.maximum(1-2*a, 0), 1-abs(2*a-1),
+                                              np.maximum(2*a-1, 0), a*0))[sel]
     skeleton(obj, skin)
     obj.modifiers[-1].use_deform_preserve_volume = True
     obj.shape_key_add(name="Base")
@@ -247,6 +332,8 @@ def export(obj, cat, root, v, offsets):
         raise ValueError("Correspondance de sommets invalide")
     points = positions(mesh)[loops[first]]
     skin = v[used]
+    if cat["id"] == "Roux":
+        ginger_weights(skin, points)
     shape = offsets[used]
     delta = (points-skin["a"][:, :3])*32767
     if not np.isfinite(delta).all() or abs(delta).max() >= 32767:
