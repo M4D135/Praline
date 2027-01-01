@@ -59,6 +59,10 @@ pub fn solve(
     variant: usize,
     target: ([f32; 2], Accent),
 ) {
+    if clip == "embrace" {
+        cradle(m, short, t, variant, target);
+        return;
+    }
     let wash = if clip == "groom" {
         let wash = wash::Wash::new(t, variant, target.1);
         wash.apply(m, short, t);
@@ -518,6 +522,32 @@ pub fn expression(m: &mut [f32], clip: &str, t: f32, v: usize, aim: [f32; 2], ac
                 roll * accent.tilt + 0.105 * accent.side * late - 0.14 * slide * echo,
             )
         }
+        "embrace" => {
+            let bliss = curve(0.16, 0.41, 0.72, 0.9);
+            let cheek = curve(0.34, 0.53, 0.64, 0.82);
+            m[918] = bliss * (0.94 + 0.055 * (t * 24.).sin());
+            m[943] = 0.;
+            shift.y = 0.024 * bliss;
+            shift.z = -0.018 * cheek;
+            (
+                -0.145 * bliss,
+                0.129 * accent.side * cheek,
+                0.19 * bliss * accent.tilt,
+            )
+        }
+        "eager" => {
+            let call = curve(0.07, 0.29, 0.46, 0.76);
+            let sniff = curve(0.48, 0.73, 0.79, 1.);
+            shift.y = 0.037 * call - 0.017 * sniff;
+            shift.z = 0.021 * sniff;
+            m[942] = 0.58 * call;
+            m[919] = 0.85;
+            (
+                0.15 * call - 0.10 * sniff,
+                0.16 * accent.side * wave,
+                0.113 * late * accent.tilt,
+            )
+        }
         "wriggle" => {
             // Fold both forearms toward the chin, with the far paw trailing.
             // Hip and spine roll in the source clip. Rotate each chain about
@@ -544,8 +574,7 @@ pub fn expression(m: &mut [f32], clip: &str, t: f32, v: usize, aim: [f32; 2], ac
                 0.19 * envelope * (phase * 0.54).cos(),
             )
         }
-        "idle" | "look" | "walk" | "run" | "sprint" | "stalk" | "focus" | "sniff" | "rub"
-        | "eager" => {
+        "idle" | "look" | "walk" | "run" | "sprint" | "stalk" | "focus" | "sniff" | "rub" => {
             let watch = matches!(clip, "focus" | "look" | "idle" | "sniff" | "eager");
             let sway = if watch { 0.13 } else { 0.046 };
             (
@@ -598,5 +627,79 @@ pub fn expression(m: &mut [f32], clip: &str, t: f32, v: usize, aim: [f32; 2], ac
                 * Mat4::from_translation(-pivot)
                 * mat(m, j),
         );
+    }
+}
+
+// Turn the front feet in towards the cheek without a hunting stroke. A
+// shoulder rotation followed by one elbow rotation keeps each segment rigid.
+fn cradle(m: &mut [f32], short: bool, t: f32, variant: usize, (aim, accent): ([f32; 2], Accent)) {
+    let (sn, cs) = m[912].sin_cos();
+    let (st, ct) = m[913].sin_cos();
+    let right = Vec3::new(sn, 0., cs);
+    let up = Vec3::new(cs * st, ct, -sn * st);
+    let eye = right.cross(up).normalize();
+    let cheek = mat(m, 55).transform_point3(muzzle(short));
+    let hand = right * ((aim[0] + 12.) / 112.) + up * (aim[1] / 112.);
+    let direction = (hand - cheek)
+        .reject_from_normalized(eye)
+        .clamp_length_max(0.15);
+    let pulse = (t * (23. + variant as f32) + accent.side).sin();
+    for (j, sign) in [(23, -1.), (17, 1.)] {
+        let delay = if (sign < 0.) == variant.is_multiple_of(2) {
+            0.
+        } else {
+            0.047
+        };
+        let begin = smooth((t - 0.152 - delay) / 0.237) * smooth((0.904 - t - delay) / 0.19);
+        if begin <= 0. {
+            continue;
+        }
+        let squeeze = smooth((t - 0.364 - delay) / 0.164) * smooth((0.783 - t) / 0.098);
+        let shoulder = mat(m, j).transform_point3(Vec3::new(sign * 0.068, 0.35, 0.355));
+        let elbow = mat(m, j + 1).transform_point3(Vec3::new(
+            sign * 0.062,
+            0.202,
+            if sign < 0. { 0.31 } else { 0.295 },
+        ));
+        let tip = mat(m, j + if short { 3 } else { 4 }).transform_point3(Vec3::new(
+            sign * 0.06,
+            0.023,
+            if short { 0.40 } else { 0.365 },
+        ));
+        let gap = 0.038 + (1. - squeeze) * 0.041 + 0.007 * pulse;
+        let goal = cheek + direction * (1. - squeeze) + up * (gap * sign - 0.032)
+            - right * (0.066 + 0.012 * pulse)
+            - eye * (0.044 * sign);
+        let a = elbow - shoulder;
+        let b = tip - elbow;
+        let axis = (goal - shoulder).normalize_or_zero();
+        let d = (goal - shoulder).length().clamp(
+            (a.length() - b.length()).abs() + 0.028,
+            0.955 * (a.length() + b.length()),
+        );
+        let along = (a.length_squared() - b.length_squared() + d * d) / (2. * d);
+        let pole = (-right - up * 0.61 - eye * (sign * 0.58))
+            .reject_from_normalized(axis)
+            .normalize_or_zero();
+        let upper = axis * along + pole * (a.length_squared() - along * along).max(0.).sqrt();
+        let lower = axis * d - upper;
+        let turn = |from: Vec3, to: Vec3| {
+            Quat::IDENTITY.slerp(
+                Quat::from_rotation_arc(from.normalize(), to.normalize()),
+                begin,
+            )
+        };
+        let qa = turn(a, upper);
+        let qb = turn(b, lower);
+        let root = Mat4::from_translation(shoulder)
+            * Mat4::from_quat(qa)
+            * Mat4::from_translation(-shoulder);
+        put(m, j, root * mat(m, j));
+        let wrist = Mat4::from_translation(shoulder + qa * a)
+            * Mat4::from_quat(qb)
+            * Mat4::from_translation(-elbow);
+        for k in j + 1..=j + 4 {
+            put(m, k, wrist * mat(m, k));
+        }
     }
 }

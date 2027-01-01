@@ -273,7 +273,15 @@ pub fn reel(root: &std::path::Path, lib: &std::path::Path, cats: &[Profile]) -> 
         l.cat
             .restore_profile(54, [p.activity, p.affection, p.play], female);
         l.cat.trust = 0.82;
-        let sequence = if std::env::args().any(|a| a == "--wash") {
+        let sequence = if std::env::args().any(|a| a == "--hug") {
+            vec![
+                ("idle", 18, 0),
+                ("nuzzle", 75, 1),
+                ("arch", 71, 3),
+                ("embrace", 238, if short { 1 } else { 4 }),
+                ("idle", 28, 0),
+            ]
+        } else if std::env::args().any(|a| a == "--wash") {
             let frames = if std::env::args().any(|a| a == "--quick") {
                 20
             } else {
@@ -376,6 +384,8 @@ pub fn reel(root: &std::path::Path, lib: &std::path::Path, cats: &[Profile]) -> 
                     if i == n - 1 {
                         l.touch(None, false, a.muzzle);
                     }
+                } else if clip == "embrace" {
+                    l.aim = [36., 55.];
                 } else if let Some(q) = target {
                     l.aim = q;
                 }

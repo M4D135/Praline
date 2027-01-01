@@ -69,9 +69,9 @@ fn source(i: usize, k: usize) -> usize {
     ][k])
         % H
 }
-pub const CUES: [&str; 18] = [
+pub const CUES: [&str; 19] = [
     "head", "back", "belly", "tail", "pointer", "laser", "yarn", "feather", "food", "water",
-    "mint", "edge", "floor", "rest", "lift", "motion", "fall", "lost",
+    "mint", "edge", "floor", "rest", "lift", "motion", "fall", "lost", "call",
 ];
 const N: usize = 14;
 const A: usize = ACTIONS.len();
@@ -261,6 +261,8 @@ pub struct Cat {
     pub touch_load: f32,
     pub date: f64,
     pub paused: bool,
+    #[serde(skip)]
+    pub call_trace: Option<(Experience, f32)>,
 }
 impl Default for Cat {
     fn default() -> Self {
@@ -274,6 +276,7 @@ impl Default for Cat {
             touch_load: 0.,
             date: 0.,
             paused: false,
+            call_trace: None,
         }
     }
 }
@@ -290,6 +293,7 @@ pub fn cue_name(c: &str) -> &str {
         "belly" => "Ventre",
         "tail" => "Queue",
         "pointer" => "Pointeur",
+        "call" => "Appels",
         "laser" => "Laser",
         "yarn" => "Pelote",
         "feather" => "Plume",
@@ -410,7 +414,9 @@ impl Brain {
                 *t = (0.54 + (b - 1.) * 0.85 + (rng.f32() - 0.5) * 0.63).clamp(0.06, 0.96)
             }
         }
-        for row in &mut self.embeddings {
+        // Preserve the initial weights of older profiles. Added stimuli
+        // start neutral on both a migrated and a newly seeded brain.
+        for row in self.embeddings.iter_mut().take(18) {
             for v in row {
                 *v = (rng.f32() - 0.5) * 0.27
             }
@@ -625,6 +631,12 @@ impl Cat {
         self.bond.elapse(elapsed - active);
     }
     pub fn tick(&mut self, dt: f32, effort: f32, sleep: bool) {
+        if let Some((_, age)) = &mut self.call_trace {
+            *age += dt;
+            if *age > 12. {
+                self.call_trace = None;
+            }
+        }
         self.affect.tick(dt, self.trust);
         self.needs.drives.tick(dt, self.needs.memory.traits, sleep);
         let d = dt * (1. + effort * 0.55);
@@ -653,6 +665,32 @@ impl Cat {
         let b = &mut self.needs.memory;
         if b.pending.is_none() {
             return;
+        }
+        // A recent approach receives delayed credit for the first real
+        // encounter. Keep that association distinct from pointer accuracy
+        // and from the immediate reward, which drives the emotions once.
+        if b.pending.as_ref().is_some_and(|(cue, _)| {
+            matches!(
+                cue.as_str(),
+                "head"
+                    | "back"
+                    | "tail"
+                    | "belly"
+                    | "food"
+                    | "water"
+                    | "pointer"
+                    | "laser"
+                    | "yarn"
+                    | "feather"
+                    | "lift"
+                    | "fall"
+            )
+        }) {
+            if let Some((trace, age)) = self.call_trace.take() {
+                let current = b.pending.replace(("call".into(), trace));
+                b.learn(reward * (1. - age / 18.).max(0.));
+                b.pending = current;
+            }
         }
         b.learn(reward);
         let cue = b.last.as_deref().unwrap_or("");
@@ -949,5 +987,58 @@ mod tests {
         assert_eq!(touch(&mut c), Cuddle);
         c.stimulation = 1.;
         assert_ne!(touch(&mut c), Cuddle);
+    }
+}
+
+#[cfg(test)]
+mod motivation_tests {
+    use super::*;
+    #[test]
+    fn relief_is_gradual_and_survives_restart() {
+        let mut d = Drives {
+            company: 0.97,
+            play: 0.82,
+            ..Default::default()
+        };
+        d.satisfy(Cuddle, 0.68);
+        d.satisfy(Play, 0.53);
+        let mut fine = d;
+        d.tick(1., [0.5; 6], false);
+        assert!(d.company > 0.90 && d.play > 0.76);
+        let mut d: Drives = serde_json::from_slice(&serde_json::to_vec(&d).unwrap()).unwrap();
+        d.tick(29., [0.5; 6], false);
+        for _ in 0..1800 {
+            fine.tick(1. / 60., [0.5; 6], false);
+        }
+        assert!((d.company - fine.company).abs() < 0.001 && (d.play - fine.play).abs() < 0.001);
+        assert!(d.company < 0.44 && d.play < 0.52);
+        d.tick(60., [0.5; 6], false);
+        assert!(d.company < 0.49 && d.play < 0.60);
+    }
+    #[test]
+    fn calls_get_one_delayed_outcome_without_fake_hunts() {
+        let mut c = Cat::default();
+        c.restore(81, [1.; 3]);
+        for reward in [0.85, -0.8] {
+            c.choose("call", 1., 1., &[Play]);
+            c.call_trace = c.needs.memory.pending.take().map(|(_, e)| (e, 0.));
+            c.tick(2., 0., false);
+            c.choose("head", 1., 1., &[Cuddle]);
+            c.learn(reward);
+            assert!(c.needs.memory.affinity("call") * reward > 0.);
+            assert!(c.call_trace.is_none());
+            assert_eq!(c.needs.memory.attempts, 0);
+        }
+        let mut saved: Cat = serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
+        saved.restore(1, [1.; 3]);
+        assert_eq!(
+            saved.needs.memory.affinity("call"),
+            c.needs.memory.affinity("call")
+        );
+        assert_eq!(saved.needs.memory.count, 4);
+        saved.choose("call", 1., 1., &[Play]);
+        saved.call_trace = saved.needs.memory.pending.take().map(|(_, e)| (e, 0.));
+        saved.tick(13., 0., false);
+        assert!(saved.call_trace.is_none());
     }
 }

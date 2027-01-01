@@ -170,6 +170,7 @@ impl Actor {
     ) -> RgbaImage {
         let base = match clip {
             "nuzzle" => "idle",
+            "embrace" => "curl",
             "recoil" => "flick",
             _ => clip,
         };
@@ -200,6 +201,17 @@ impl Actor {
             x - 0.068 * (x * std::f32::consts::TAU).sin()
         } else {
             t
+        };
+        let time = if clip == "embrace" {
+            let ease = |v: f32| {
+                let a = v.clamp(0., 1.);
+                a * a * (3. - 2. * a)
+            };
+            let fall = ease(t / 0.314);
+            let rise = ease((1. - t) / 0.241);
+            (0.694 + 0.026 * (t * 19. + variant as f32).sin()) * fall * rise
+        } else {
+            time
         };
         let phase = time.clamp(0., 1.) * (count - 1) as f32;
         let i = phase.floor() as usize;
@@ -409,7 +421,52 @@ impl Actor {
             let n = ((end - start) * 4) as usize;
             out.as_mut()[to..to + n].copy_from_slice(&self.buf[at..at + n]);
         }
+        if clip == "embrace" {
+            hand_echo(&mut out, t, self.target, self.pads[2], self.paw);
+        }
         out
+    }
+}
+
+// A small, tinted play cursor rides between the projected paws. The system
+// pointer, its events and its click target always stay under user control.
+fn hand_echo(out: &mut RgbaImage, t: f32, hand: [f32; 2], far: [f32; 2], near: [f32; 2]) {
+    use glam::Vec2;
+    let ease = |v: f32| {
+        let a = v.clamp(0., 1.);
+        a * a * (3. - 2. * a)
+    };
+    let alpha = ease((t - 0.18) / 0.11) * ease((0.82 - t) / 0.10);
+    if alpha <= 0. {
+        return;
+    }
+    let pull = ease((t - 0.215) / 0.22);
+    let touch = Vec2::from_array(hand);
+    let paws = (Vec2::from_array(far) + Vec2::from_array(near)) * 0.5;
+    let p = touch.lerp(paws, pull) + Vec2::Y * (19. * pull * (1. - pull));
+    let eye = Vec2::new(288. + 3. * p.x, 395. - 3. * p.y);
+    let rotation = Vec2::from_angle(0.27 * pull - 0.14 * (t * 12.).sin());
+    let tip = eye - rotation.rotate(Vec2::new(8., 11.));
+    for y in (eye.y as i32 - 29)..=(eye.y as i32 + 29) {
+        for x in (eye.x as i32 - 29)..=(eye.x as i32 + 29) {
+            let v = Vec2::new(rotation.x, -rotation.y).rotate(Vec2::new(x as f32, y as f32) - tip);
+            let d = (-v.x)
+                .max((0.82 * v.x - 0.58 * v.y).max((v.x - 17.).max(v.y - 23.)))
+                .max((v.y - 15.).min(v.x - 6. - (23. - v.y) * 0.46));
+            if d > 2.6 {
+                continue;
+            }
+            let Some(pixel) = out.get_pixel_mut_checked(x as u32, y as u32) else {
+                continue;
+            };
+            let opacity = alpha * (2.5 - d).clamp(0., 1.) * 0.94;
+            let edge = (d + 0.6).clamp(0., 1.);
+            let fill = [62. + v.y * 2., 100. + v.y, 200. + v.y * 1.6, 255.];
+            for (dst, src) in pixel.0.iter_mut().zip(fill) {
+                *dst = (*dst as f32 * (1. - opacity) + opacity * (src + (255. - src) * edge))
+                    .round() as u8;
+            }
+        }
     }
 }
 impl Actor {

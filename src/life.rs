@@ -84,6 +84,11 @@ pub struct Life {
     groom_styles: Variety,
     mint_style: usize,
     last_pet: f32,
+    pleasure: f32,
+    last_hug: f32,
+    last_call: f32,
+    last_reply: f32,
+    supper: Variety,
     call: Call,
     next_call: f32,
     call_until: f32,
@@ -104,7 +109,9 @@ pub struct Life {
     motion_goal: Option<[f32; 2]>,
     last_motion: f32,
     pub save_error: bool,
+    #[cfg(target_os = "macos")]
     pub motion_ready: bool,
+    #[cfg(any(test, target_os = "macos"))]
     pub motion_count: u64,
 }
 impl Life {
@@ -164,6 +171,11 @@ impl Life {
             groom_styles: Default::default(),
             mint_style: 0,
             last_pet: -10.,
+            pleasure: 0.,
+            last_hug: -60.,
+            last_call: -60.,
+            last_reply: -60.,
+            supper: Variety::default(),
             call: Call::default(),
             next_call: 0.,
             call_until: 0.,
@@ -184,7 +196,9 @@ impl Life {
             motion_goal: None,
             last_motion: -10.,
             save_error: false,
+            #[cfg(target_os = "macos")]
             motion_ready: false,
+            #[cfg(any(test, target_os = "macos"))]
             motion_count: 0,
         }
     }
@@ -417,7 +431,7 @@ impl Life {
         if m.clip == "recoil" {
             self.sound = Some("Feulement")
         }
-        if matches!(m.clip, "arch" | "nuzzle" | "rub") {
+        if matches!(m.clip, "arch" | "nuzzle" | "rub" | "embrace") {
             self.sound = Some("Ronron")
         }
         if self.has_mint() && matches!(m.clip, "wriggle" | "launch") {
@@ -536,6 +550,7 @@ impl Life {
     }
     pub fn touch(&mut self, hand: Option<[f32; 2]>, on_fur: bool, muzzle: [f32; 2]) {
         let ready = self.tick - self.last_pet >= if self.stroke.touching { 1.13 } else { 0.68 }
+            && self.active.clip != "embrace"
             && self.tick - self.last_warning > 4.5
             && !self.pause
             && !self.held
@@ -584,7 +599,9 @@ impl Life {
         let disturbed = matches!(self.active.clip, "sleep" | "loaf");
         let sensitive = matches!(cue, "belly" | "tail");
         let rapid = ((speed - 45.) / 230.).clamp(0., 1.);
-        let repeated = self.tick - self.last_pet < 1.6;
+        let gap = self.tick - self.last_pet;
+        self.pleasure *= (-gap.max(0.) / 4.5).exp();
+        let repeated = gap < 1.6;
         self.last_pet = self.tick;
         self.stop();
         self.rise();
@@ -605,6 +622,16 @@ impl Life {
             };
         let act = self.cat.choose(cue, 1. - rapid, 1., allowed);
         self.cat.touch_load = (self.cat.touch_load + 0.116 - 0.032 * p).min(1.3);
+        if act == Cuddle && calm && !disturbed {
+            self.pleasure += (0.56
+                + 0.36 * self.cat.trust
+                + 0.27 * self.cat.needs.memory.affinity(cue)
+                + 0.25 * self.cat.affect.levels[0]
+                + 0.16 * self.cat.bond.axes()[1])
+                * (1. - rapid);
+        } else {
+            self.pleasure = 0.;
+        }
         let family = if act == Leave && calm {
             0
         } else if act == Cuddle {
@@ -621,13 +648,23 @@ impl Life {
         let reward = match act {
             Cuddle => {
                 self.cat.trust = (self.cat.trust + 0.021 * (1. - rapid)).min(1.);
-                let clip = if cue == "head" { "nuzzle" } else { "arch" };
-                self.wait(
-                    clip,
-                    [1.34, 1.56, 1.16, 1.48, 1.74][v] + 0.24 * p - 0.18 * rapid
-                        + 0.38 * fastrand::f32()
-                        - 0.15,
-                );
+                if repeated
+                    && self.pleasure > 1.82
+                    && self.tick - self.last_hug > 15.
+                    && self.ground.end - self.ground.x > 91. * self.cfg.size
+                {
+                    self.last_hug = self.tick;
+                    self.pleasure = 0.;
+                    self.wait("embrace", 3.3 + 0.62 * p + fastrand::f32() * 0.8);
+                } else {
+                    let clip = if cue == "head" { "nuzzle" } else { "arch" };
+                    self.wait(
+                        clip,
+                        [1.34, 1.56, 1.16, 1.48, 1.74][v] + 0.24 * p - 0.18 * rapid
+                            + 0.38 * fastrand::f32()
+                            - 0.15,
+                    );
+                }
                 0.75 - 0.47 * rapid
             }
             Hiss => {
@@ -669,7 +706,7 @@ impl Life {
         }
         self.next_invite = self.tick + 60.;
         self.cat.learn(reward);
-        self.next_play = self.tick + 2.;
+        self.next_play = self.tick + if self.tick == self.last_hug { 5. } else { 2. };
         self.next();
         if act != Cuddle && self.active.clip == "nuzzle" {
             self.sound = None;
@@ -799,7 +836,26 @@ impl Life {
         self.food = Some((cue, pos + side * reach * s, self.y));
         self.cat.affect.pulse(7, 0.86, cue);
         if cue == "food" {
-            self.wait("eager", 0.65 - 0.21 * self.cat.needs.memory.traits[5]);
+            let b = &self.cat.needs.memory;
+            let gusto = (0.69 * (1. - self.cat.needs.food)
+                + 0.29 * b.traits[5]
+                + 0.25 * b.affinity(cue)
+                + 0.17 * self.cat.affect.levels[0]
+                - 0.29 * self.cat.affect.wary())
+            .clamp(0., 1.);
+            self.variant = self.supper.pick(if gusto > 0.58 { 3 } else { 0 });
+            self.wait("eager", 0.95 - 0.42 * gusto);
+            if gusto > 0.51 {
+                self.cat.affect.pulse(0, 0.42 * gusto, cue);
+                self.wait(
+                    if self.variant.is_multiple_of(2) {
+                        "arch"
+                    } else {
+                        "alert"
+                    },
+                    0.52 + 0.23 * fastrand::f32(),
+                );
+            }
         }
         if (pos - self.x).abs() <= 4. * s && side != self.dir {
             self.wait("turn", 0.44)
@@ -815,7 +871,9 @@ impl Life {
             }
         }
         match act {
-            Eat => self.wait("eat", 5.2),
+            Eat => {
+                self.wait("eat", 5.2);
+            }
             Drink => self.wait("drink", 6.),
             Roll | Rub => self.catnip(pos, side, act == Roll),
             _ => unreachable!("unsupported meal"),
@@ -834,6 +892,7 @@ impl Life {
             (self.y - self.last_toy[1]) / self.cfg.size,
         ]
     }
+    #[cfg(any(test, target_os = "macos"))]
     pub fn notice(&mut self, point: [f32; 2]) {
         if !self.cfg.motion
             || self.over_cat
@@ -860,15 +919,59 @@ impl Life {
         self.pursue(point, false);
         self.motion_goal = Some(point);
     }
-    fn avoid_call(&mut self) -> bool {
-        if self.cat.choose("pointer", 1., 1., &[Play, Leave]) != Leave {
+    // A call is a stimulus, not an order. Sample the margin of the current
+    // policy. Ignoring a call preserves the ongoing action and its credit.
+    fn accepts_call(&mut self) -> bool {
+        if self.tick < self.next_call || self.active.clip == "embrace" {
             return false;
         }
-        self.rise();
-        self.wait("look", 0.48);
-        self.walk(self.x - self.dir * 77. * self.cfg.size, "walk");
-        self.next_call = self.tick + 2.;
-        self.next();
+        let previous = self.cat.needs.memory.pending.take();
+        let decision = self.cat.needs.memory.decision;
+        let act = self.cat.choose("call", 1., 1., &[Play, Look, Leave]);
+        let b = &self.cat.needs.memory;
+        let margin = b.ranked[0].1 - b.ranked[1].1;
+        let social = b.traits[1] + 0.48 * self.cat.bond.axes()[1];
+        let joy = self.cat.affect.levels[0];
+        let weary = self.cat.affect.wary() + self.cat.stimulation * 0.52;
+        let repeated = (-((self.tick - self.last_call) / 13.)).exp();
+        let drowsy = match self.active.clip {
+            "sleep" => 1.52,
+            "loaf" => 0.65,
+            "groom" => 0.51,
+            _ => 0.,
+        };
+        let expectation = b.affinity("call");
+        let interest = 0.36 * margin.tanh()
+            + 0.34 * expectation
+            + 0.42 * self.cat.energy
+            + 0.23 * social
+            + 0.16 * self.cat.needs.drives.company
+            + 0.13 * joy
+            - 0.8 * weary
+            - 0.7 * repeated
+            - drowsy;
+        self.last_call = self.tick;
+        self.next_call = self.tick + 1.6;
+        self.call_until = 0.;
+        let come = act == Play && fastrand::f32() < interest.clamp(0., 0.96);
+        if !come {
+            let b = &mut self.cat.needs.memory;
+            b.pending = previous;
+            b.decision = decision;
+            self.next_play = self.next_play.max(self.tick + 2.7);
+            return false;
+        }
+        self.cat.call_trace = b.pending.as_ref().map(|(_, sample)| (sample.clone(), 0.));
+        let voice = 0.15 * expectation
+            + 0.22 * social
+            + 0.21 * joy
+            + 0.14 * margin.tanh()
+            + 0.13 * self.cat.trust
+            - 0.5 * weary;
+        if self.tick - self.last_reply > 11. && fastrand::f32() < voice.clamp(0., 0.76) {
+            self.last_reply = self.tick;
+            self.sound = Some("Miaou");
+        }
         true
     }
     pub fn call_from_panel(&mut self, panel: Rect) {
@@ -880,11 +983,10 @@ impl Life {
             self.pending_call = Some(panel);
             return;
         }
-        self.stop();
-        if self.avoid_call() {
+        if !self.accepts_call() {
             return;
         }
-        self.sound = Some("Miaou");
+        self.stop();
         self.next_play = self.tick + 4.;
         self.next_call = self.tick + 1.6;
         let s = self.cfg.size;
@@ -902,7 +1004,12 @@ impl Life {
         self.next();
     }
     fn pursue(&mut self, point: [f32; 2], called: bool) {
-        if self.held || self.pause || self.food.is_some() || self.stroke.touching {
+        if self.held
+            || self.pause
+            || self.food.is_some()
+            || self.stroke.touching
+            || self.active.clip == "embrace"
+        {
             return;
         }
         if self.airborne() {
@@ -931,16 +1038,24 @@ impl Life {
         if !called && (!(-4.0..140.).contains(&dy) || dx.abs() > 150.) {
             return;
         }
-        self.stop();
-        self.rise();
-        self.last_toy = point;
-        if called && self.avoid_call() {
+        if called && !self.accepts_call() {
             return;
         }
+        let accepted = if called {
+            self.cat.needs.memory.pending.take()
+        } else {
+            None
+        };
+        self.stop();
+        self.cat.needs.memory.pending = accepted;
+        if called {
+            self.cat.needs.memory.retarget_play(TOYS[self.cfg.toy]);
+        }
+        self.rise();
+        self.last_toy = point;
         if called {
             self.next_call = self.tick + 1.4;
             self.call_until = 0.;
-            self.sound = Some("Miaou");
             // If called at another height, approach the closest real support.
             // Re-evaluate the pointer on landing, never climb a blank wall.
             if !(-8.0..140.).contains(&dy) {
@@ -973,18 +1088,20 @@ impl Life {
             .affect
             .pulse(7, if called { 0.75 } else { 0.44 }, cue);
         let near = if called { 1. } else { 1. - dx.abs() / 280. };
-        let act = self.cat.choose(
-            cue,
-            if called {
-                1.
-            } else if scene || self.cfg.toy != 0 {
-                0.86
-            } else {
-                0.4
-            },
-            near,
-            &[Play, Look],
-        );
+        let act = if called {
+            Play
+        } else {
+            self.cat.choose(
+                cue,
+                if scene || self.cfg.toy != 0 {
+                    0.86
+                } else {
+                    0.4
+                },
+                near,
+                &[Play, Look],
+            )
+        };
         self.next_play = self.tick
             + if act == Look {
                 1.3
@@ -1882,6 +1999,7 @@ mod tests {
     }
     #[test]
     fn call_from_panel_waits_for_a_safe_landing() {
+        fastrand::seed(15);
         let mut l = pet();
         let e = Edge {
             x: 310.,
@@ -1900,14 +2018,23 @@ mod tests {
         assert_eq!(l.active.clip, "jump");
         l.call_from_panel(Rect::new(0., 100., 480., 600.));
         assert_eq!(l.active.clip, "jump");
+        assert!(l.last_call < 0.);
         for _ in 0..400 {
             l.update(0.02);
-            if l.active.clip == "invite" {
+            if l.last_call >= 0. {
                 break;
             }
+            assert_ne!(l.active.clip, "invite");
         }
+        // An airborne call is evaluated once on landing, including when
+        // the animal elects to ignore it.
         assert_eq!(l.ground, e);
-        assert_eq!(l.active.clip, "invite");
+        assert!(l.last_call >= 0.);
+        let heard = l.last_call;
+        for _ in 0..15 {
+            l.update(0.02);
+        }
+        assert_eq!(l.last_call, heard);
         assert!(l.pending_call.is_none());
     }
     #[test]
@@ -2026,7 +2153,78 @@ mod tests {
         assert!(history.len() >= 4);
     }
     #[test]
+    fn spontaneous_replies_use_mood_and_remember_recent_calls() {
+        fastrand::seed(617);
+        let mut totals = [[0; 2]; 4];
+        for i in 0..128 {
+            for (state, total) in totals.iter_mut().enumerate() {
+                let mut l = pet();
+                l.cat = Cat::default();
+                l.cat.restore(i + 100, [1.; 3]);
+                l.cat.trust = 0.82;
+                l.cat.affect.levels[0] = 0.58;
+                match state {
+                    1 => {
+                        l.cat.affect.levels[2] = 0.91;
+                        l.cat.stimulation = 0.74;
+                    }
+                    2 => {
+                        l.last_call = l.tick - 2.1;
+                        l.last_reply = l.tick - 2.1;
+                    }
+                    3 => {
+                        l.active.clip = "sleep";
+                    }
+                    _ => (),
+                }
+                let before = l.active.clip;
+                l.call_from_panel(Rect::new(0., 100., 480., 600.));
+                if l.active.clip != before {
+                    total[0] += 1;
+                    assert!(l.queue.iter().any(|m| m.clip == "invite"));
+                } else {
+                    assert!(l.sound.is_none());
+                }
+                total[1] += i32::from(l.sound == Some("Miaou"));
+            }
+        }
+        eprintln!(
+            "128 appels par état [vient, miaule] détendu, inquiet, répété, endormi {totals:?}"
+        );
+        let [[yes, voice], worried, again, sleep] = totals;
+        assert!(yes > 64 && yes < 128 && voice > 0 && voice < yes);
+        assert!(worried[0] < yes / 2 && again[0] < yes && again[1] == 0 && sleep == [0, 0]);
+    }
+    #[test]
+    fn moving_hand_builds_bliss_without_hunting() {
+        fastrand::seed(403);
+        let mut l = pet();
+        l.cat.trust = 0.96;
+        for i in 0..420 {
+            let at = [
+                l.x + l.cfg.size * (32. + 8. * (i as f32 * 0.103).sin()),
+                l.y - l.cfg.size * 55.,
+            ];
+            l.touch(Some(at), true, [37., 54.]);
+            l.update(1. / 60.);
+            if l.active.clip == "embrace" {
+                break;
+            }
+            assert!(!matches!(l.active.clip, "reach" | "swat" | "catch"));
+        }
+        assert_eq!(l.active.clip, "embrace");
+        assert_eq!(l.sound, Some("Ronron"));
+        let n = l.cat.needs.memory.count;
+        for _ in 0..100 {
+            l.touch(Some([l.x, l.y]), true, [15., 15.]);
+            l.update(1. / 60.);
+        }
+        assert_eq!(l.cat.needs.memory.count, n);
+        assert_eq!(l.active.clip, "embrace");
+    }
+    #[test]
     fn slow_call_interrupts_autonomy_and_approaches_from_far_away() {
+        fastrand::seed(85);
         for hz in [30, 60, 120] {
             let mut l = pet();
             l.next_play = 999.;

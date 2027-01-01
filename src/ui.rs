@@ -180,7 +180,9 @@ impl Ui {
     }
     fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, col: u32) {
         let r = 2 * r.min(w / 2).min(h / 2);
-        let mut c = rgb(col);
+        let c = rgb(col);
+        #[cfg(target_os = "macos")]
+        let mut c = c;
         #[cfg(target_os = "macos")]
         if col == BG {
             c[3] = 221;
@@ -1437,6 +1439,7 @@ pub fn action(c: &str) -> &str {
         "sleep" | "loaf" | "curl" | "settle" => "Au repos",
         "groom" => "Toilette",
         "invite" => "Demande un câlin",
+        "embrace" => "Se blottit",
         "mark" => "Marque son territoire",
         "look" | "focus" | "sniff" => "Aux aguets",
         "swat" | "catch" | "reach" => "En chasse",

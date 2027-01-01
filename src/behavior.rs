@@ -800,3 +800,41 @@ fn body_condition() {
     std::fs::create_dir_all("work/poses").unwrap();
     sheet.save("work/poses/Corpulence.png").unwrap();
 }
+
+#[test]
+#[cfg(target_os = "macos")]
+#[ignore = "Vérifie le repli des deux pattes contre la joue sur les deux bases"]
+fn embrace() {
+    use image::{imageops, Rgba, RgbaImage};
+    let lib = Path::new(".build/target/release/libpraline_ferro.dylib");
+    let mut sheet = RgbaImage::from_pixel(5 * 336, 4 * 200, Rgba([232, 236, 237, 255]));
+    for (row, p) in profiles().iter().take(2).enumerate() {
+        let mut actor = Actor::load(Path::new(ROOT), lib, p).unwrap();
+        actor.character(false, 0.84, 0.);
+        for v in 0..5 {
+            let mut closest = 100f32;
+            for k in 0..=20 {
+                let t = k as f32 / 20.;
+                let frame = actor.frame("embrace", t, v, if k == 0 { 1. } else { 0.2 }, [32., 58.]);
+                let d = (actor.muzzle[0] - actor.paw[0]).hypot(actor.muzzle[1] - actor.paw[1]);
+                assert!(d.is_finite() && frame.pixels().any(|p| p[3] > 160));
+                if (10..=13).contains(&k) {
+                    closest = closest.min(d);
+                }
+                if v == 0 && k % 2 == 1 {
+                    let thumb = imageops::resize(&frame, 336, 252, imageops::FilterType::Triangle);
+                    imageops::overlay(
+                        &mut sheet,
+                        &thumb,
+                        (k / 2 % 5) * 336,
+                        (row as i64 * 2 + k / 10) * 200 - 45,
+                    );
+                }
+            }
+            eprintln!("{} câlin {v} patte à {closest:.1} pt du museau", p.id);
+            assert!(closest < 15.);
+        }
+    }
+    std::fs::create_dir_all("work/poses").unwrap();
+    sheet.save("work/poses/Calin.png").unwrap();
+}
