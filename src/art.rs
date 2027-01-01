@@ -60,8 +60,7 @@ pub struct Actor {
     motion_rng: fastrand::Rng,
     warmth: f32,
     target: [f32; 2],
-    mix: f32,
-    from: [f32; 928],
+    blend: crate::limbs::blend::Blend,
     m: [f32; 944],
     buf: Vec<u8>,
     short: bool,
@@ -150,8 +149,7 @@ impl Actor {
                 tail: Default::default(),
                 warmth: 0.6,
                 target: [48., 44.],
-                mix: 1.,
-                from: [0.; 928],
+                blend: Default::default(),
                 m,
                 buf: vec![0; 768 * 768 * 4],
                 short: p.body == "Roux",
@@ -181,15 +179,28 @@ impl Actor {
             _ => clip,
         };
         let [start, count, options] = self.clips[base];
+        // The airborne take has a very fast wrist sweep. Distribute that
+        // travel across the push, keeping skin, IK and hind load in phase.
+        let t = if clip == "launch" {
+            t + 0.057
+                * (std::f32::consts::TAU * (t - 0.20)).sin()
+                * (std::f32::consts::PI * t).sin()
+        } else if clip == "reach" {
+            // Ease the whole rise, including the IK lift. The paw can
+            // still accelerate briefly once the shoulders are upright.
+            t - 0.021 * (std::f32::consts::TAU * t).sin()
+        } else {
+            t
+        };
         let time = if clip == "groom" {
             // Use only the sit-down of the source take. The head and paws
             // are choreographed together by the live grooming controller.
             let q = (t.min(1. - t) / 0.19).clamp(0., 1.);
             0.17 * (q - 0.026 * (q * std::f32::consts::TAU).sin())
         } else if clip == "launch" {
-            // Reserve the last third for the drive through the hind paws.
-            // The final seven source poses previously ran in ~90 ms.
-            t + 0.125 * (t * std::f32::consts::PI).sin()
+            // Let the forelegs leave their support just before the hips
+            // extend. Spread the fast wrist sweep over the whole push-off.
+            t + 0.173 * (t * std::f32::consts::PI).sin()
         } else if matches!(clip, "run" | "sprint") {
             // Give each change of support more frames, recovering the lost
             // time in suspension. Both ends keep the same phase velocity.
@@ -204,7 +215,8 @@ impl Actor {
         } else if clip == "reach" {
             // Shorter dwell at maximum extension, slower rise and descent.
             let x = t.clamp(0., 1.);
-            x - 0.068 * (x * std::f32::consts::TAU).sin()
+            x - 0.060 * (x * std::f32::consts::TAU).sin()
+                + 0.015 * (2. * x * std::f32::consts::TAU).sin()
         } else {
             t
         };
@@ -220,9 +232,7 @@ impl Actor {
             time
         };
         let phase = time.clamp(0., 1.) * (count - 1) as f32;
-        let i = phase.floor() as usize;
-        let at = (start + variant % options * count + i) * 928;
-        let next = if i + 1 < count { at + 928 } else { at };
+        let at = (start + variant % options * count) * 928;
         // Do not jump the wrist or the gaze if the pointer crosses the
         // entire desktop between two frames. Collision still uses the real target.
         let follow = (self.follow)(dt);
@@ -234,42 +244,27 @@ impl Actor {
         let restart = t < self.previous_phase
             && matches!(
                 clip,
-                "arch" | "nuzzle" | "recoil" | "flick" | "belly" | "groom"
+                "arch"
+                    | "nuzzle"
+                    | "recoil"
+                    | "flick"
+                    | "belly"
+                    | "groom"
+                    | "swat"
+                    | "catch"
+                    | "reach"
+                    | "rub"
+                    | "embrace"
             );
         self.previous_phase = t;
         if self.last != clip || restart {
             self.motion = crate::limbs::Accent::sample(&mut self.motion_rng, self.warmth);
-            self.from.copy_from_slice(&self.m[..928]);
-            if self.last == "turn" && self.from[912] > 2.5 {
-                crate::limbs::face_other_way(&mut self.from);
-            }
-            self.mix = if self.last.is_empty() || matches!(clip, "loaf" | "sleep" | "held") {
-                1.
-            } else {
-                0.
-            };
+            self.blend.begin(&self.m, &self.last, clip);
             self.last = clip.into();
         }
-        self.mix = (self.mix
-            + dt / match clip {
-                "jump" | "bound" | "land" => 0.076,
-                "turn" | "swat" | "launch" | "catch" => 0.10,
-                "wriggle" | "curl" => 0.29,
-                "arch" | "nuzzle" => 0.26,
-                _ => 0.18,
-            })
-        .min(1.);
-        let f = self.mix * self.mix * (3. - 2. * self.mix);
-        for k in 0..928 {
-            let a = self.poses[at + k];
-            let b = self.poses[next + k];
-            let q = a + (b - a) * phase.fract();
-            self.m[k] = if k >= 912 {
-                self.from[k] + f * (q - self.from[k])
-            } else {
-                q
-            };
-        }
+        let f = self.blend.advance(&self.m, dt);
+        crate::limbs::blend::sample(&mut self.m, &self.poses[at..], count, phase);
+        self.blend.camera(&mut self.m, f);
         let m = &mut self.m;
         // A continuous clock for the rib cage and ears. It must not reset
         // at a clip boundary or when a walk cycle loops.
@@ -307,7 +302,7 @@ impl Actor {
             let clock = m[937];
             let phase = (0.94 * clock + 1.32 * (clock * 0.29).sin() + 2.8).cos();
             let blink = ((phase - 0.987) / 0.013).clamp(0., 1.);
-            m[918] = (m[918] * (1. - f)).max(blink * blink * f);
+            m[918] = blink * blink;
         }
         if matches!(
             clip,
@@ -343,14 +338,11 @@ impl Actor {
             crate::limbs::grip_sill(m, t);
         }
         self.tail.pose(m, self.short, clip, dt, self.signals);
-        if f < 1. {
-            crate::limbs::transition(&self.from, m, f)
-        }
         if matches!(clip, "look" | "focus" | "stalk") {
             let pivot = bone(m, 55).transform_point3(Vec3::new(0., 0.46, 0.38));
             let tilt = ((aim[1] - 55.) / 180.).clamp(-0.26, 0.25);
             for (i, k) in [(55, 1.), (56, 0.5)] {
-                let rot = Mat4::from_rotation_x(-tilt * k * f);
+                let rot = Mat4::from_rotation_x(-tilt * k);
                 let moved = Mat4::from_translation(pivot)
                     * rot
                     * Mat4::from_translation(-pivot)
@@ -358,6 +350,10 @@ impl Actor {
                 m[i * 16..][..16].copy_from_slice(&moved.to_cols_array());
             }
         }
+        if self.short {
+            crate::limbs::support_neck(m);
+        }
+        self.blend.apply(m);
         let pads = crate::limbs::gait::pads(self.short);
         // Through take-off and landing the lowest pad fixes the ground plane.
         // Do not let a strand or a swinging tail act as a fifth leg.

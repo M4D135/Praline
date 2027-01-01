@@ -84,7 +84,7 @@ pub fn posture(m: &mut [f32], clip: &str, t: f32) {
     // little against the shoulder roll, while the base of the neck follows.
     let neck = mat(m, 56).transform_point3(Vec3::new(0., 0.43, 0.35));
     for (j, w) in [(55, 1.), (56, 0.67)] {
-        let d = Vec3::new(0., -0.076, 0.044);
+        let d = Vec3::new(0., -0.065, if m[914] < 0. { 0.016 } else { 0.044 });
         let lead = if clip == "turn" {
             -0.42 * (PI * t).sin().powi(2)
         } else {
@@ -436,7 +436,7 @@ pub fn spring(m: &mut [f32], short: bool, clip: &str, t: f32, accent: Accent) {
     let (st, ct) = m[913].sin_cos();
     let up = Vec3::new(cs * st, ct, -sn * st);
     let load = if launch {
-        smooth((t - 0.09) / 0.49) * smooth((1. - t) / 0.36)
+        smooth((t - 0.054) / 0.416) * smooth((1. - t) / 0.474)
     } else {
         smooth(t / 0.4) * smooth((0.93 - t) / 0.43)
     };
@@ -460,7 +460,7 @@ pub fn spring(m: &mut [f32], short: bool, clip: &str, t: f32, accent: Accent) {
     let mut keys = [0.; 928];
     keys.copy_from_slice(&m[..928]);
     let fore = if launch {
-        smooth((0.825 - t) / 0.34)
+        smooth((0.777 - t) / 0.345)
     } else {
         1.
     };
@@ -524,7 +524,7 @@ pub fn flight(m: &mut [f32], short: bool, clip: &str, t: f32) {
         return;
     }
     let air = if clip == "launch" {
-        smooth((t - 0.61) / 0.29)
+        smooth((t - 0.51) / 0.34)
     } else {
         1.
     };

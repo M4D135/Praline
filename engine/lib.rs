@@ -6,7 +6,6 @@ extern crate ferro_rendu;
 extern crate objc;
 use std::{
     ffi::{c_char, CStr},
-    fs,
     path::Path,
 };
 #[cfg(target_os = "macos")]
@@ -16,6 +15,7 @@ mod gpu;
 #[path = "d3d.rs"]
 mod gpu;
 mod morph;
+mod surface;
 
 // Dual quaternion palette. The animation file and client ABI still use
 // matrices. Compute once per pose and share between skin, guard hair and fur.
@@ -42,23 +42,11 @@ pub struct Mesh {
 }
 impl Mesh {
     fn load(root: &Path, body: &str, id: &str) -> Result<Self, String> {
-        let get = |name: String| fs::read(root.join(name)).map_err(|e| e.to_string());
-        let mut v = get(format!("{body}.verts"))?;
-        let i = get(format!("{body}.indices"))?;
-        let shape = get(format!("Studio/{id}.form"))?;
-        let n = v.len() / 52;
-        if n < 200
-            || v.len() % 52 != 0
-            || i.len() % 12 != 0
-            || shape.len() != 16 + 6 * n
-            || i.chunks_exact(4)
-                .any(|p| u32::from_le_bytes(p.try_into().unwrap()) as usize >= n)
-            || v.chunks_exact(52)
-                .any(|p| p[32..36].iter().any(|&j| j >= 55))
-        {
-            return Err("Maillage incompatible".into());
-        }
-        let shape = morph::bake(&v, &shape[16..], body == "Roux");
+        let surface::Surface {
+            vertices: mut v,
+            indices: i,
+            shapes: shape,
+        } = surface::Surface::load(root, id, body)?;
         groom_normals(&mut v, &i, &shape);
         let tex = image::open(root.join(format!("{body}.jpg")))
             .map_err(|e| e.to_string())?
@@ -149,14 +137,15 @@ fn groom_normals(vertices: &mut [u8], indices: &[u8], shape: &[u8]) {
 }
 // One stable sample per group. The same roots survive across every pose,
 // independent of frame time, so moving fur does not flicker.
-fn fibre_step(m: &[f32]) -> u32 {
-    if m[927] == 1. {
-        4
-    } else if m[927] == 2. {
-        3
-    } else {
-        2
-    }
+fn fibres(m: &[f32], vertices: u32) -> (u32, u32) {
+    let roots = match m[927] {
+        1. => 96000,
+        2. => 126000,
+        _ => 190000,
+    };
+    let step = (vertices as f32 / roots as f32).round().max(1.) as u32;
+    // 4 is reserved for the tongue. Pass 1 uses every vertex.
+    (if step == 1 { 1 } else { 3 + step }, vertices / step * 3)
 }
 fn passes(m: &[f32]) -> [u32; 5] {
     [

@@ -165,7 +165,11 @@ impl Scene {
                 if n == 0 {
                     continue;
                 }
-                let pass_id = if f == 1 { 3 + super::fibre_step(m) } else { f };
+                let pass_id = if f == 1 {
+                    super::fibres(m, (self.vertices.length() / 52) as u32).0
+                } else {
+                    f
+                };
                 enc.set_vertex_bytes(3, 4, (&pass_id as *const u32).cast());
                 if f == 0 {
                     enc.draw_indexed_primitives(
@@ -180,7 +184,7 @@ impl Scene {
                         MTLPrimitiveType::Triangle,
                         0,
                         if f == 1 {
-                            self.vertices.length() / 52 / super::fibre_step(m) as u64 * 3
+                            super::fibres(m, (self.vertices.length() / 52) as u32).1 as u64
                         } else {
                             n as u64
                         },

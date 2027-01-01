@@ -299,14 +299,18 @@ impl Scene {
                 if n == 0 {
                     continue;
                 }
-                frame[944] = f32::from_bits(if f == 1 { 3 + super::fibre_step(m) } else { f });
+                frame[944] = f32::from_bits(if f == 1 {
+                    super::fibres(m, self.verts).0
+                } else {
+                    f
+                });
                 c.UpdateSubresource(&self.params, 0, None, frame.as_ptr().cast(), 0, 0);
                 ferro_dx_lot(
                     c.as_raw(),
                     u32::from(f == 0),
                     match f {
                         0 => self.n,
-                        1 => self.verts / super::fibre_step(m) * 3,
+                        1 => super::fibres(m, self.verts).1,
                         _ => n,
                     },
                     0,

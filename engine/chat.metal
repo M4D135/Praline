@@ -64,10 +64,20 @@ vertex Out skinMesh(uint i [[vertex_id]], const device Vertex* mesh [[buffer(0)]
             dualQ += w*dq[at+1u];
         }
     }
-    if(mask>0.) {
-        float neckWeight=1.-abs(2.*mask-1.);
-        float chestWeight=max(0.,1.-2.*mask)*(dot(realQ,dq[112])<0.?-1.:1.);
-        float skullWeight=max(0.,2.*mask-1.)*(dot(dq[110],dq[112])<0.?-1.:1.);
+    // Transfer the coat in oblique rings around the cervical axis.
+    // A height mask alone pulls the nape into the skull and leaves the
+    // underside on the chest whenever the animal stretches forward.
+    float joint = mask;
+    if(cam.z<0.) {
+        float along = dot(bind.yz-float2(.37,.32),float2(.74,.67));
+        float collar = smoothstep(-.035,.187,along) * smoothstep(.142,.266,bind.z)
+                       * smoothstep(.254,.35,bind.y);
+        joint = mix(mask,collar,.86);
+    }
+    if(joint>0.) {
+        float neckWeight=1.-abs(2.*joint-1.);
+        float chestWeight=max(0.,1.-2.*joint)*(dot(realQ,dq[112])<0.?-1.:1.);
+        float skullWeight=max(0.,2.*joint-1.)*(dot(dq[110],dq[112])<0.?-1.:1.);
         realQ=realQ*chestWeight+neckWeight*dq[112]+skullWeight*dq[110];
         dualQ=dualQ*chestWeight+neckWeight*dq[113]+skullWeight*dq[111];
     }

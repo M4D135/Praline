@@ -41,7 +41,7 @@ La confiance du moment peut dépasser le niveau du lien durable pendant une care
 
 **Caractère → Vécu et silhouette** montre l’évolution du sentiment de sécurité, de la recherche de compagnie et de la corpulence. Quatre groupes de 64 unités lentes intègrent les expériences positives, les mauvaises rencontres, la présence et l’isolement. Après une journée sans interaction, la méfiance peut augmenter. Des soins espacés permettent de rétablir le lien. Ce modèle de jeu combine le réseau avec des règles de contact, de sécurité et d’animation.
 
-La quantité réellement consommée, les excès et le temps passé le ventre vide modifient la silhouette. FERRO interpole des formes 3D préparées au chargement sur les deux bases. Le museau, les joues, le poitrail, les épaules, les flancs et les membres suivent la même évolution. Le relief des côtes apparaît à faible corpulence. Les [silhouettes de référence de la WSAVA](https://wsava.org/wp-content/uploads/2025/06/WSAVA_BCSCat_BCSCat_Nutrition_250612.pdf) servent de repère visuel.
+La quantité réellement consommée, les excès et le temps passé le ventre vide modifient la silhouette. FERRO interpole les formes mince, neutre et ronde du maillage actif. Le museau, les joues, le poitrail, les épaules, les flancs et les membres suivent la même évolution. Le relief des côtes apparaît à faible corpulence. Les [silhouettes de référence de la WSAVA](https://wsava.org/wp-content/uploads/2025/06/WSAVA_BCSCat_BCSCat_Nutrition_250612.pdf) servent de repère visuel.
 
 Une conséquence observée dans le jeu ajuste les poids d’entrée, les connexions récurrentes, la représentation de la situation et la sortie retenue. La mémoire conserve jusqu’à 96 expériences pour en rejouer au plus six lors d’un repos. Ces répétitions comptent comme des mises à jour supplémentaires. Les règles de récompense sont propres au jeu.
 
@@ -117,11 +117,11 @@ Pour Windows, installer la cible Rust `x86_64-pc-windows-gnu` et indiquer la rac
 .build/target/release/praline --studio --preview --all --female
 ```
 
-Le premier contrôle mesure 61 phases de 15 actions sur chaque maillage et des transitions à un pas de 1/60 s. Il enregistre des planches de poses et mesure les déplacements de la patte projetée en points avant mise à l’échelle. Le temps par image concerne le rendu hors écran. La commande `--positions` produit les planches et les écarts entre poses consécutives. Les tests `body_condition` et `embrace` génèrent les comparaisons de corpulence et de câlin. Les deux commandes de prévisualisation produisent neuf rendus par profil, vérifient que le personnage est visible et génèrent des exemples de l’interface dans le même répertoire. Ces commandes ne modifient pas les sauvegardes.
+Le premier contrôle mesure 61 phases de 15 actions sur le roux et le Maine Coon et des transitions à un pas de 1/60 s. Il enregistre des planches de poses et mesure les déplacements de la patte projetée en points avant mise à l’échelle. Le temps par image concerne le rendu hors écran. La commande `--positions` produit les planches et les écarts entre poses consécutives. Les tests `body_condition` et `embrace` génèrent les comparaisons de corpulence et de câlin. Les deux commandes de prévisualisation produisent neuf rendus par profil, vérifient que le personnage est visible et génèrent des exemples de l’interface dans le même répertoire. Ces commandes ne modifient pas les sauvegardes.
 
 Le test `gait_contacts` mesure la dérive des coussinets projetés sur le bureau pendant les phases d’appui. Il échantillonne les 90 profils sur 25 phases de marche, d’approche, de course et de sprint. Les sexes, les tailles et les corpulences alternent entre les essais. Les phases de suspension du galop sont exclues de la mesure de hauteur. Ce test contrôle les articulations projetées et les bords de l’image, sans mesurer la position de chaque poil.
 
-Le test `jump_support` enchaîne la préparation, le vol et la réception sur les deux maillages, de profil et sous deux angles obliques. Il mesure en points la hauteur du coussinet porteur et le déplacement de la patte à chaque changement de séquence.
+Le test `jump_support` enchaîne la préparation, le vol et la réception sur le roux et le Maine Coon, de profil et sous deux angles obliques. Il mesure en points la hauteur du coussinet porteur et le déplacement de la patte à chaque changement de séquence.
 
 Sur Mac, `gait_sheet` produit les planches dans `work/all`. Le test `gait_reel` enchaîne les actions à 60 Hz. Il peut aussi envoyer les images RGBA de 1 152 × 540 pixels vers un tube nommé existant, indiqué dans `PRALINE_REEL_PIPE`. Les séquences de contrôle utilisent des profils temporaires et un décor de studio.
 
@@ -145,7 +145,11 @@ Le test `repeated_strokes` échantillonne un million de caresses de la tête par
 
 Le code applicatif et la bibliothèque dynamique sont en Rust. FERRO pilote les passes GPU, le suivi amorti et le balayage entre la patte et le jouet. Le code des shaders utilise Metal sur Mac et sa traduction HLSL sous Windows. Les règles de comportement, les appuis du bureau et les commandes natives sont gérés par Praline.
 
-Le Maine Coon et le gouttière roux utilisent deux maillages distincts. Chaque base dispose de 3 070 poses squelettiques réparties sur 36 séquences. Le moteur interpole les articulations et corrige la flexion des coudes, les poignets et les appuis en temps réel. Les 90 profils sont des variantes de morphologie et de robe sur ces deux bases. Les fibres, les couleurs et les expressions sont calculées au rendu. La densité des fibres dépend de la taille à l’écran. Le choix des racines reste stable d’une image à la suivante. Sous macOS, des surfaces partagées avec Core Animation évitent de convertir le profil colorimétrique de chaque image du chat dans AppKit.
+Les 90 profils disposent chacun d’une surface triangulée dans `data/Meshes/<id>.mesh`. Les maillages sont dérivés de deux modèles sources. La sculpture change selon les proportions du profil, puis meshoptimizer recalcule la triangulation en tenant compte des coutures UV, des normales, des yeux et des doigts. Dans Blender, les sommets des coutures sont soudés et les arêtes des épaules et de la gorge sont lissées localement. Le roux possède en plus un travail spécifique des oreilles, de la nuque et du museau. Sa surface de repos compte 208 991 sommets et 417 985 triangles dans Blender 5.3.1 sur Mac ARM64. Les sommets par couture sont dédoublés à l’export GPU.
+
+Les deux familles d’animation conservent chacune 3 070 poses squelettiques réparties sur 36 séquences. Le client interpole quatre poses autour des pivots articulaires, puis résout la position des pattes et le regard. Lors d’une interruption, il mesure les vitesses de rotation et de translation des deux dernières poses affichées. Le raccord conserve une partie de cet élan, le dissipe et rejoint la nouvelle action. La tête mène le mouvement, la queue termine le geste. Le test `pose_interruptions` mesure les déplacements du museau, de la nuque et de la patte au changement de séquence à 60 images par seconde.
+
+Les fibres, les couleurs et les expressions sont calculées au rendu. La densité des fibres dépend de la taille à l’écran. Le choix des racines reste stable d’une image à la suivante. Sous macOS, des surfaces partagées avec Core Animation évitent de convertir le profil colorimétrique de chaque image du chat dans AppKit.
 
 Au chargement du modèle, le moteur recalcule les normales de surface en fonction de la forme du poitrail, du cou et des doigts. Pour chaque pose, le moteur convertit les 57 transformations du squelette en quaternions duaux. La peau et le pelage utilisent les mêmes rotations pour conserver le volume des articulations pendant la flexion.
 
@@ -156,6 +160,24 @@ Le dos suit une courbe en 24 segments de longueur constante entre le sacrum et l
 Pendant une frappe à quatre pattes, le chat prend appui sur la patte opposée. Lors de la toilette, la hanche du côté opposé à la patte levée porte le poids du chat. La rotation du genou est calculée par rapport à la cuisse pour éviter que le jarret se retourne. Les gestes de chasse reprennent l’arrêt d’écoute du serval, l’approche basse du léopard et, dans une variante sur cible basse, un effleurement suivi d’un mouvement de patte vers soi inspiré du chat pêcheur.
 
 Le paquet de données est indépendant de la compilation courante. Sur Mac, `tools/data.sh` permet de le régénérer hors ligne après récupération des modèles avec `prepare.sh`. Cette chaîne de fabrication utilise Blender via Python et extrait les poses des anciennes sources Swift. Le script `render.sh` reste disponible pour produire les portraits et les accessoires. Les anciens clients Swift et C# et le dossier `Frames` restent dans le dépôt pour référence. Ils ne sont ni compilés ni embarqués dans les clients Rust.
+
+### Modifier un maillage dans Blender
+
+Après `tools/data.sh`, depuis la racine du dépôt, ces commandes créent le fichier éditable puis réexportent une sculpture modifiée. Choisir un répertoire de travail neuf pour la génération initiale. La commande sans `--from-blend` régénère les fichiers désignés. Omettre le nom du profil pour traiter tout le catalogue.
+
+```sh
+atelier() {
+    uv run --no-project --python 3.13 --with bpy==5.3.1 --with numpy==2.6.0 \
+        --with meshoptimizer==0.2.30a0 python Maillages.py --blends work/Maillages "$@"
+}
+atelier Roux
+# Après édition de work/Maillages/Roux.blend
+atelier --from-blend Roux
+```
+
+Le fichier Blender contient une armature de 55 os, une matière avec la texture intégrée et neuf clés de forme en plus de la base. Pour retoucher le modèle, modifier la forme **Base** en gardant la topologie, l’attribut de coin `FERRO_source` et les axes de l’objet. La réimportation transfère les positions de repos. Les poids, les UV et les variantes de corpulence proviennent des données de référence. Les expressions, les moustaches, les mèches et les mouvements de la queue restent pilotés par FERRO. L’aperçu de matière dans Blender est donc approximatif.
+
+Chaque fichier PRM1 contient l’identité du profil et de la famille, les sommets pondérés, les indices et les trois formes. Le moteur vérifie l’identité, les tailles et les indices avant l’envoi au GPU. En l’absence du fichier, les anciens packs restent utilisables grâce aux bases et aux sculptures de `Studio`. Un fichier présent mais invalide est refusé. Les maillages restent dans le paquet de données séparé, les sources Blender dans le dossier de travail local.
 
 Le catalogue s’appuie sur les nomenclatures [FIFé](https://fifeweb.org/cats/breeds/), [TICA](https://tica.org/browse-all-breeds/) et [CFA](https://cfa.org/breeds/). Il comprend des variantes qui ne constituent pas des races distinctes. Les morphologies sont approximatives, en particulier les profils nus, les museaux plats, les oreilles repliées et les queues très courtes. Le profil polydactyle ne simule pas de doigts supplémentaires. Un tempérament pilote le rythme, l’intérêt pour le jeu et la sensibilité aux caresses. Ces réglages interprètent des tendances et laissent de la place aux réactions individuelles. Voir le [cours de l’université d’Helsinki](https://courses.mooc.fi/org/uh-veterinary-biosciences/courses/me-and-my-cat/chapter-3/feline-personality) et le [portrait du Maine Coon par la CFA](https://cfa.org/breed/maine-coon-cat/).
 

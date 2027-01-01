@@ -1143,3 +1143,55 @@ fn jump_support() {
         }
     }
 }
+
+#[test]
+#[cfg(target_os = "macos")]
+#[ignore = "Raccords interrompus et départ du saut sur les deux familles FERRO"]
+fn pose_interruptions() {
+    let lib = Path::new(".build/target/release/libpraline_ferro.dylib");
+    fastrand::seed(5678);
+    for p in profiles().iter().take(2) {
+        let mut a = Actor::load(Path::new(ROOT), lib, p).unwrap();
+        let mut last = None::<[[f32; 2]; 3]>;
+        let mut launch = 0_f32;
+        let mut seam = 0_f32;
+        for (clip, frames, stop) in [
+            ("idle", 20, 20),
+            ("focus", 22, 22),
+            ("reach", 53, 53),
+            ("launch", 32, 32),
+            ("jump", 40, 40),
+            ("land", 23, 23),
+            ("arch", 75, 29),
+            ("nuzzle", 60, 12),
+            ("catch", 58, 16),
+            ("groom", 180, 38),
+            ("loaf", 45, 45),
+            ("sleep", 42, 42),
+            ("look", 46, 46),
+        ] {
+            for i in 0..stop {
+                let t = i as f32 / (frames - 1) as f32;
+                let image = a.frame(clip, t, 0, 1. / 60., [45., 82.]);
+                assert!(image.pixels().any(|pixel| pixel[3] > 160));
+                let now = [a.paw, a.muzzle, a.grip];
+                if let Some(before) = last {
+                    for (j, ([x, y], [a, b])) in now.into_iter().zip(before).enumerate() {
+                        let d = (x - a).hypot(y - b);
+                        assert!(d.is_finite());
+                        if i == 0 {
+                            seam = seam.max(d);
+                            assert!(d < 4., "{} {clip} point {j} déplacé de {d}", p.id);
+                        }
+                        if j == 0 && clip == "launch" {
+                            launch = launch.max(d);
+                        }
+                    }
+                }
+                last = Some(now);
+            }
+        }
+        eprintln!("{} raccord max {seam:.2}, impulsion max {launch:.2}", p.id);
+        assert!(launch < 8.);
+    }
+}

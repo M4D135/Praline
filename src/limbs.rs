@@ -1,3 +1,5 @@
+#[path = "blend.rs"]
+pub mod blend;
 #[path = "gait.rs"]
 pub mod gait;
 #[path = "spine.rs"]
@@ -40,22 +42,9 @@ pub fn face_other_way(old: &mut [f32; 928]) {
     old[912] = std::f32::consts::PI - old[912];
     old[922] = 2. - old[922];
 }
-pub fn transition(old: &[f32], m: &mut [f32], t: f32) {
-    for j in 0..57 {
-        transition_joint(old, m, j, t);
-    }
-}
-fn transition_joint(old: &[f32], m: &mut [f32], j: usize, t: f32) {
-    let a = mat(old, j);
-    let b = mat(m, j);
-    let q = Quat::from_mat4(&a)
-        .normalize()
-        .slerp(Quat::from_mat4(&b).normalize(), t);
-    // A rotating joint follows its own pivot through a transition.
-    // Lerping the matrix offsets directly made paws and muzzle arc
-    // through the chest whenever the rotation changed sharply.
+fn joint_pivot(j: usize) -> Vec3 {
     let side = if j < 22 { 1. } else { -1. };
-    let pivot = match j {
+    match j {
         17 | 23 => Vec3::new(side * 0.068, 0.34, 0.34),
         18 | 24 => Vec3::new(side * 0.064, 0.201, 0.32),
         19..=21 | 25..=27 => Vec3::new(side * 0.063, 0.035, 0.36),
@@ -73,9 +62,43 @@ fn transition_joint(old: &[f32], m: &mut [f32], j: usize, t: f32) {
         54 => Vec3::new(0.022, 0.568, -0.446),
         55 | 56 => Vec3::new(0., 0.466, 0.394),
         _ => Vec3::ZERO,
-    };
+    }
+}
+fn transition_joint(old: &[f32], m: &mut [f32], j: usize, t: f32) {
+    let a = mat(old, j);
+    let b = mat(m, j);
+    let q = Quat::from_mat4(&a)
+        .normalize()
+        .slerp(Quat::from_mat4(&b).normalize(), t);
+    // A rotating joint follows its own pivot through a transition.
+    // Lerping the matrix offsets directly made paws and muzzle arc
+    // through the chest whenever the rotation changed sharply.
+    let pivot = joint_pivot(j);
     let x = a.transform_point3(pivot).lerp(b.transform_point3(pivot), t) - q * pivot;
     put(m, j, Mat4::from_rotation_translation(q, x));
+}
+// Counter the loss of volume below the jaw. Fit the neck frame to
+// the moving segment after the head target and body transition agree.
+pub fn support_neck(m: &mut [f32]) {
+    let a = Vec3::new(0., 0.370, 0.320);
+    let b = Vec3::new(0.002, 0.518, 0.458);
+    let shoulder = mat(m, 15).transform_point3(a);
+    let poll = mat(m, 55).transform_point3(b);
+    let bone = mat(m, 56);
+    let q = Quat::from_mat4(&bone).normalize();
+    let axis = q * (b - a).normalize();
+    let forward = (poll - shoulder).normalize_or(axis);
+    let adjust = Quat::from_rotation_arc(axis, forward);
+    let rotation = Quat::IDENTITY.slerp(adjust, 0.75) * q;
+    let centre = a.lerp(b, 0.43);
+    let position = bone
+        .transform_point3(centre)
+        .lerp(shoulder.lerp(poll, 0.43), 0.72);
+    put(
+        m,
+        56,
+        Mat4::from_rotation_translation(rotation, position - rotation * centre),
+    );
 }
 pub fn muzzle(short: bool) -> Vec3 {
     if short {
@@ -137,6 +160,20 @@ pub fn solve(
         for j in 0..57 {
             put(m, j, tilt * mat(m, j));
         }
+    }
+    if up {
+        // With the chest upright, tuck the chin as the paws come up.
+        // Look along the target rather than holding a vertical neck.
+        let centre = mat(m, 15).transform_point3(Vec3::new(0., 0.38, 0.31));
+        let axis = mat(m, 55).transform_point3(Vec3::new(0., 0.52, 0.452)) - centre;
+        let load = smooth(t / 0.32) * smooth((1. - t) / 0.31);
+        let delta = (-axis.normalize_or_zero() * 0.039 + r * 0.017) * load;
+        let anchor = centre + axis;
+        let nod = ((aim[1] - 76.) * 0.008).clamp(-0.15, 0.19) * load;
+        let head =
+            Mat4::from_translation(anchor + delta) * rotate(nod) * Mat4::from_translation(-anchor);
+        put(m, 55, head * mat(m, 55));
+        put(m, 56, Mat4::from_translation(delta * 0.48) * mat(m, 56));
     }
     if matches!(clip, "swat" | "catch") {
         gait::place(m, short, clip, t, 0., accent);
@@ -248,6 +285,13 @@ pub fn solve(
                 (aim[0] - s.x).clamp(15., 40.),
                 (height - s.y + 2.1).clamp(-31., if low { -5. } else { 17. }),
             );
+            // The pads lead in a crescent. At full reach the leading
+            // wrist curls down, the opposite paw stays close to the bib.
+            let target = if up {
+                target + Vec2::new(-3.5, 3.6) * (1. - beat)
+            } else {
+                target
+            };
             let before = stroke(peak - 0.135, 0.135);
             let after = stroke(peak + 0.15, 0.15);
             let swing = Vec2::new(
@@ -271,6 +315,15 @@ pub fn solve(
                 path = path.lerp(target + Vec2::new(-4., 5.), 0.83 * test);
                 path = path.lerp(target + Vec2::new(-14., 3. + 6. * scoop), scoop);
                 bend -= 0.31 * scoop;
+            }
+            if up {
+                if near {
+                    path.x -= 4. * after;
+                    path.y += 3. * before - 5. * after;
+                } else {
+                    path.x -= 3.5;
+                    path.y -= 4. * (1. - beat);
+                }
             }
             let mut offset = (rest - proj(shoulder0)).lerp(path, lift);
             offset.y = offset.y.max(3.2 - s.y);

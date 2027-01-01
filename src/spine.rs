@@ -106,13 +106,13 @@ pub fn pose(m: &mut [f32], clip: &str, t: f32) {
     };
     let base = path.line[STEPS];
     let pitch = if fast {
-        0.071 - 0.135 * (p - 1.28).cos()
+        0.128 - 0.113 * (p - 1.28).cos()
     } else if low {
         0.025 + 0.023 * (2. * p).sin()
     } else {
-        0.256 + 0.048 * (2. * p + 1.7).sin()
+        0.316 + 0.042 * (2. * p + 1.7).sin()
     };
-    let length = if short { 0.149 } else { 0.126 };
+    let length = if short { 0.132 } else { 0.126 };
     let axis = Quat::from_rotation_y(0.04 * p.sin()) * Quat::from_rotation_x(-pitch);
     let poll = base + axis * Vec3::Z * length;
     let q = Quat::IDENTITY.slerp(Quat::from_mat4(&mat(m, 55)).normalize(), 0.55)
@@ -153,7 +153,7 @@ fn arc_length_and_neck_hold_while_the_back_flexes() {
                 m[914] = if short { -0.875 } else { 0.875 };
                 pose(&mut m, clip, t);
                 let (pivot, neck) = if short {
-                    (Vec3::new(0.002, 0.518, 0.458), 0.149)
+                    (Vec3::new(0.002, 0.518, 0.458), 0.132)
                 } else {
                     (Vec3::new(0.018, 0.503, 0.407), 0.126)
                 };
