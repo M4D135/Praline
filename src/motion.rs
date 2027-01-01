@@ -141,6 +141,7 @@ pub struct Motion {
     filter: Option<Filter>,
     request: Option<Receiver<Sample>>,
     next: f32,
+    access_check: f32,
     rect: Rect,
     cells: Detector,
 }
@@ -153,14 +154,27 @@ impl Motion {
         if time < self.next {
             return;
         }
+        // Avoid spending a capture on an event the animal cannot act on.
+        if l.over_cat
+            || l.food.is_some()
+            || !matches!(l.active.clip, "idle" | "look" | "walk" | "sniff" | "run")
+        {
+            self.next = time + 0.16;
+            self.cells = Detector::default();
+            self.request = None;
+            return;
+        }
         self.next = time + 0.16;
-        if !unsafe { CGPreflightScreenCaptureAccess() } {
+        if time >= self.access_check && !unsafe { CGPreflightScreenCaptureAccess() } {
             *self = Self {
                 next: time + 2.,
                 ..Self::default()
             };
             l.motion_ready = false;
             return;
+        }
+        if time >= self.access_check {
+            self.access_check = time + 4.;
         }
         if let Some(rx) = self.request.take() {
             match rx.try_recv() {

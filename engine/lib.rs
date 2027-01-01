@@ -15,6 +15,7 @@ mod gpu;
 #[cfg(windows)]
 #[path = "d3d.rs"]
 mod gpu;
+mod morph;
 const SIZE: usize = 768;
 pub struct Mesh {
     v: Vec<u8>,
@@ -41,6 +42,7 @@ impl Mesh {
             return Err("Maillage incompatible".into());
         }
         groom_normals(&mut v, &i);
+        let shape = morph::bake(&v, &shape[16..], body == "Roux");
         let tex = image::open(root.join(format!("{body}.jpg")))
             .map_err(|e| e.to_string())?
             .into_rgba8();
@@ -87,6 +89,17 @@ fn groom_normals(vertices: &mut [u8], indices: &[u8]) {
         for (dst, v) in p[12..24].chunks_exact_mut(4).zip(n) {
             dst.copy_from_slice(&v.to_le_bytes());
         }
+    }
+}
+// One stable sample per group. The same roots survive across every pose,
+// independent of frame time, so moving fur does not flicker.
+fn fibre_step(m: &[f32]) -> u32 {
+    if m[927] == 1. {
+        4
+    } else if m[927] == 2. {
+        3
+    } else {
+        2
     }
 }
 fn passes(m: &[f32]) -> [u32; 5] {

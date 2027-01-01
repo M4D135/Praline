@@ -169,11 +169,19 @@ pub fn solve(
         // the wrist independently allowed it to fold back over the forearm.
         let floor = 112. * m[920].max(0.);
         let rest = Vec2::new(
-            (if near { 21. } else { 27. }) - if short { 0. } else { 0.5 },
+            (if near { 25. } else { 30. }) - if short { 0. } else { 0.5 },
             if near { 2.8 } else { 3.5 },
         );
         let mut goal = rest;
-        let mut bend = 0.48;
+        let mut bend = if planted {
+            if short {
+                0.78
+            } else {
+                0.59
+            }
+        } else {
+            0.48
+        };
         if matches!(clip, "nuzzle" | "arch") {
             let light = (accent.weight(t) * if near { 1. } else { -1. }).max(0.);
             goal.x += 1.35 * light;
@@ -272,6 +280,28 @@ pub fn solve(
         put(m, side + 1, pivot(e, e0, rb) * mat(idle, side + 1));
         for j in side + 2..=side + 4 {
             put(m, j, pivot(w, w0, rc) * mat(idle, j))
+        }
+    }
+}
+
+// The front paws spread to catch the lip, then flex at the wrist as
+// the weight moves past it. Stagger contact on the two sides.
+pub fn grip_sill(m: &mut [f32], t: f32) {
+    for (side, sign) in [(17, 1.), (23, -1.)] {
+        let at = t + 0.022 * sign;
+        let load = smooth((at - 0.18) / 0.31) * smooth((0.93 - at) / 0.32);
+        let root = mat(m, side).transform_point3(Vec3::new(0.068 * sign, 0.35, 0.355));
+        let wrist = Vec3::new(0.057 * sign, 0.085, 0.324);
+        let spread = Mat4::from_translation(root)
+            * Mat4::from_rotation_y(0.25 * sign * load)
+            * Mat4::from_translation(-root);
+        let pivot = mat(m, side + 2).transform_point3(wrist);
+        let bend = Mat4::from_translation(pivot)
+            * Mat4::from_rotation_x(0.43 * load)
+            * Mat4::from_translation(-pivot);
+        for j in side..=side + 4 {
+            let turn = if j < side + 2 { spread } else { spread * bend };
+            put(m, j, turn * mat(m, j));
         }
     }
 }

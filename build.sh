@@ -57,6 +57,20 @@ if [[ -d "$dest" ]]; then
     if [[ -z "$identity" ]]; then echo "Signature de Praline introuvable. Installation interrompue."; exit 1; fi
 fi
 codesign --force --sign "${identity:--}" "$lib"
+digest=$(shasum -a 256 "$lib" | cut -d' ' -f1)
+plutil -insert PralineFerroSHA256 -string "$digest" "$app/Contents/Info.plist"
 codesign --force --sign "${identity:--}" "$app"
 codesign --verify --strict "$app"
 if [[ -d "$dest" ]]; then codesign --verify "-R=$requirement" "$app"; fi
+
+# Only the signed client and its matching runtime. Never upload from a build.
+version=$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")
+(cd .build && /usr/bin/zip -q -X -FS "Praline-$version-macOS-arm64.zip" \
+  Praline.app/Contents/{Info.plist,MacOS/Praline,Resources/Praline.icns,_CodeSignature/CodeResources} libpraline_ferro.dylib)
+if [[ "${1:-}" == update ]]; then
+    inbox="$HOME/Library/Application Support/Praline/Mises à jour"
+    mkdir -p "$inbox"
+    file="Praline-$version-macOS-arm64.zip"
+    cp ".build/$file" "$inbox/.$file.tmp"
+    mv "$inbox/.$file.tmp" "$inbox/$file"
+fi

@@ -93,6 +93,10 @@ pub struct Experience {
     #[serde(default)]
     motives: [f32; 5],
     #[serde(default)]
+    lived: [f32; 3],
+    #[serde(default)]
+    inputs: [f32; 6],
+    #[serde(default)]
     emotions: [f32; 8],
     action: usize,
     reward: f32,
@@ -113,6 +117,7 @@ pub struct Technique {
 #[serde(default)]
 pub struct Brain {
     pub techniques: [[Technique; 5]; 3],
+    policy: Vec<[f32; 6]>,
     pub decisions: u64,
     pub traits: [f32; 6],
     pub embeddings: Vec<Vec<f32>>,
@@ -154,6 +159,9 @@ pub struct Drives {
     pub wander: f32,
     pub explore: f32,
     pub mark: f32,
+    // Amount of satisfaction still being integrated after a real event.
+    // These reservoirs persist with the companion across restarts.
+    relief: [f32; 5],
 }
 impl Default for Drives {
     fn default() -> Self {
@@ -163,21 +171,51 @@ impl Default for Drives {
             wander: 0.43,
             explore: 0.64,
             mark: 0.36,
+            relief: [0.; 5],
         }
     }
 }
 impl Drives {
+    pub fn satisfy(&mut self, activity: Act, portion: f32) {
+        let i = match activity {
+            Act::Cuddle => 0,
+            Act::Play => 1,
+            Act::Walk => 2,
+            Act::Explore => 3,
+            Act::Rub => 4,
+            _ => return,
+        };
+        let level = [
+            self.company,
+            self.play,
+            self.wander,
+            self.explore,
+            self.mark,
+        ][i];
+        self.relief[i] = (self.relief[i] + portion.max(0.) * level).min(level);
+    }
     fn tick(&mut self, dt: f32, traits: [f32; 6], asleep: bool) {
         let [cur, social, play, _, bold, _] = traits;
-        let dt = if asleep { dt * 0.12 } else { dt };
-        for (drive, period, trait_value) in [
-            (&mut self.company, 135., social),
-            (&mut self.play, 95., play),
-            (&mut self.wander, 58., bold),
-            (&mut self.explore, 79., cur),
-            (&mut self.mark, 98., 0.5 * (cur + bold)),
-        ] {
-            *drive = (*drive + dt * (0.5 + trait_value) / period).min(1.);
+        let rate = if asleep { 0.12 } else { 1. };
+        for (i, (drive, period, trait_value)) in [
+            (&mut self.company, 720., social),
+            (&mut self.play, 510., play),
+            (&mut self.wander, 270., bold),
+            (&mut self.explore, 420., cur),
+            (&mut self.mark, 660., 0.5 * (cur + bold)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let pending = self.relief[i].min(*drive);
+            let remaining = if pending > 0.00001 {
+                pending * (-dt / 11.).exp()
+            } else {
+                0.
+            };
+            self.relief[i] = remaining;
+            *drive = (*drive - (pending - remaining) + dt * rate * (0.5 + trait_value) / period)
+                .clamp(0., 1.);
         }
     }
     fn signals(self) -> [f32; 5] {
@@ -215,6 +253,7 @@ impl Default for Needs {
 #[serde(default)]
 pub struct Cat {
     pub affect: crate::affect::Affect,
+    pub bond: crate::bond::Bond,
     pub needs: Needs,
     pub energy: f32,
     pub trust: f32,
@@ -228,6 +267,7 @@ impl Default for Cat {
         Self {
             needs: Needs::default(),
             affect: Default::default(),
+            bond: Default::default(),
             energy: 0.94,
             trust: 0.3,
             stimulation: 0.,
@@ -306,6 +346,23 @@ impl Brain {
     }
     pub fn init(&mut self, seed: u64, activity: f32, affection: f32, play: f32) {
         let existing = self.traits.iter().any(|&v| v > 0.);
+        // The six skip inputs are learned alongside the recurrent value.
+        // Old saves start with neutral gain on the three existing inputs.
+        if self.policy.len() != A {
+            self.policy = vec![[1., 1., 1., 0., 0., 0.]; A];
+            for (a, weights) in [
+                (Cuddle, [2.6, 0.84, 0.]),
+                (Leave, [-2.2, -0.43, 0.]),
+                (Hiss, [-1., 0., 0.]),
+                (Play, [0.65, 0.38, -0.3]),
+                (Ask, [0.34, 0.9, -0.08]),
+                (Sleep, [0., -0.18, 0.25]),
+                (Look, [-0.22, 0., 0.]),
+                (Eat, [0., 0., -0.22]),
+            ] {
+                self.policy[a as usize][3..].copy_from_slice(&weights);
+            }
+        }
         let old_cues = self.embeddings.len();
         if (15..CUES.len()).contains(&old_cues) {
             // Each version used its first unused index for unlabelled samples.
@@ -424,6 +481,7 @@ impl Brain {
                     .sum::<f32>();
                 (dot(&self.input[i], &e.input)
                     + memory
+                    + 0.41 * e.lived[i % 3]
                     + 0.24 * e.motives[i % e.motives.len()]
                     + 0.22 * e.emotions[i % 8]
                     + self.embeddings.get(e.cue).map_or(0., |v| v[i]))
@@ -454,6 +512,10 @@ impl Brain {
                 *w = (*w + 0.28 * d * e.previous[source(i, k)]).clamp(-0.45, 0.45)
             }
             out[i] = (out[i] + 0.00115 * err * h[i]).clamp(-1.6, 1.6);
+        }
+        for (i, (w, input)) in self.policy[e.action].iter_mut().zip(e.inputs).enumerate() {
+            let (low, high) = if i < 3 { (0.55, 1.45) } else { (-3., 3.) };
+            *w = (*w + 0.009 * err * input.clamp(-1., 1.)).clamp(low, high);
         }
         self.steps += 1;
         e.reward - pred
@@ -537,15 +599,16 @@ impl Cat {
         self.needs
             .memory
             .init(seed, traits[0], traits[1], traits[2]);
+        self.bond.init();
         let elapsed = if self.date > 0. && !self.paused {
-            (now() - self.date).clamp(0., 28800.) as f32
+            (now() - self.date).clamp(0., 365. * 86400.)
         } else {
             0.
         };
         if self.affect.causes[1].is_empty() {
             self.affect.levels[1] = self.trust;
         }
-        self.tick(elapsed, 0., true);
+        self.absent(elapsed);
         let b = &mut self.needs.memory;
         b.signals[..5].copy_from_slice(&[
             1. - self.needs.food,
@@ -555,10 +618,18 @@ impl Cat {
             self.stimulation.min(1.),
         ]);
     }
+    pub fn absent(&mut self, elapsed: f64) {
+        let active = elapsed.clamp(0., 28800.);
+        self.tick(active as f32, 0., true);
+        self.bond.burn(elapsed - active, self.needs.food);
+        self.bond.elapse(elapsed - active);
+    }
     pub fn tick(&mut self, dt: f32, effort: f32, sleep: bool) {
         self.affect.tick(dt, self.trust);
         self.needs.drives.tick(dt, self.needs.memory.traits, sleep);
         let d = dt * (1. + effort * 0.55);
+        self.bond.elapse(dt as f64);
+        self.bond.burn(d as f64, self.needs.food);
         self.needs.food = (self.needs.food - d / 21600.).max(0.);
         self.needs.water = (self.needs.water - d / 14400.).max(0.);
         let unwind = (self.needs.cooldown - 64.).clamp(0., dt);
@@ -568,10 +639,10 @@ impl Cat {
                 if dt > 60. {
                     1. / 3600.
                 } else {
-                    0.056
+                    0.0075
                 }
             } else {
-                -0.0007 - effort * 0.013
+                -0.00034 - effort * 0.0036
             })
         .clamp(0., 1.);
         self.stimulation = (self.stimulation - dt * 0.046 - unwind * 0.028).max(0.);
@@ -585,6 +656,7 @@ impl Cat {
         }
         b.learn(reward);
         let cue = b.last.as_deref().unwrap_or("");
+        self.bond.outcome(cue, reward, &b.context);
         let state = &mut self.affect;
         state.pulse(3, (b.error.abs() - 0.25).max(0.) * 0.46, cue);
         if reward > 0. {
@@ -604,13 +676,16 @@ impl Cat {
         let pref = b.affinity(cue);
         let f = 1. - self.needs.food;
         let w = 1. - self.needs.water;
+        let [safe, contact] = self.bond.axes();
         let [cur, social, play, patience, bold, appetite] = b.traits;
+        let social = (social + 0.53 * contact).clamp(0., 1.);
+        let trust = (self.trust + safe * 0.68).clamp(0., 1.);
         let load = self.stimulation.min(1.);
         let x = [
             f,
             w,
             self.energy,
-            self.trust,
+            trust,
             load,
             novelty,
             near,
@@ -627,6 +702,7 @@ impl Cat {
             matches!(cue, "edge" | "floor" | "rest" | "food" | "water") && allowed.contains(&Sleep);
         let mut e = Experience {
             motives: drives.signals(),
+            lived: [safe, contact, self.bond.condition as f32],
             emotions: self.affect.levels,
             cue: CUES.iter().position(|&n| n == cue).unwrap_or(12),
             previous: b.context.clone(),
@@ -638,6 +714,7 @@ impl Cat {
         b.context = h.clone();
         b.signals = x;
         let mut ranked = Vec::new();
+        let mut features = [[0.; 6]; A];
         for &a in allowed {
             let prior = match a {
                 Explore => 1.2 * novelty + cur + bold * 0.6 + self.energy * 0.8 - 0.65 + pref,
@@ -651,9 +728,9 @@ impl Cat {
                 Cuddle => {
                     let safe = matches!(cue, "head" | "back");
                     let comfort =
-                        0.24 + 0.31 * social + 0.31 * patience + 0.13 * self.trust + 0.10 * pref;
+                        0.24 + 0.31 * social + 0.31 * patience + 0.13 * trust + 0.10 * pref;
                     0.57 + social
-                        + self.trust
+                        + trust
                         + if safe {
                             pref * 0.52 + novelty * (1. - load) * 0.45
                                 - 10. * (self.touch_load - comfort).max(0.)
@@ -706,8 +783,10 @@ impl Cat {
                 Hiss => 2.25 * anger,
                 _ => 0.,
             };
-            let score =
-                prior + urge + feeling + 0.87 * dot(&b.output[a as usize], &h).tanh() - habituation;
+            let row = a as usize;
+            features[row] = [prior, urge, feeling, safe, contact, e.lived[2]];
+            let score = dot(&b.policy[row], &features[row]) + 0.87 * dot(&b.output[row], &h).tanh()
+                - habituation;
             ranked.push((a, score));
         }
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -721,6 +800,7 @@ impl Cat {
             ranked[0].0
         };
         e.action = action as usize;
+        e.inputs = features[e.action];
         b.decisions += 1;
         for inhibit in &mut b.fatigue {
             *inhibit *= 0.54

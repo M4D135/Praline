@@ -9,17 +9,19 @@ use image::{imageops, Rgba, RgbaImage};
 use std::path::Path;
 pub const W: f32 = 484.;
 pub const H: f32 = 602.;
-const INK: u32 = 0xf5f6ef;
-const SUB: u32 = 0xccd6e0;
-const MINT: u32 = 0x75e3ba;
-const GOLD: u32 = 0xffbb75;
-const BG: u32 = 0x101822;
-const CARD: u32 = 0x1c2836;
-const RAIL: u32 = 0x314254;
+const BLUE: u32 = 0x1558d3;
+const LINE: u32 = 0xc6d4ed;
+const INK: u32 = 0x182943;
+const SUB: u32 = 0x506581;
+const MINT: u32 = 0x007862;
+const GOLD: u32 = 0xac560e;
+const BG: u32 = 0xeff3fc;
+const CARD: u32 = 0xffffff;
+const RAIL: u32 = 0xd6e1f4;
 const COLORS: [u32; 8] = [
     0xffde55, 0xb7e64e, 0x45d98c, 0x72deff, 0x7094ff, 0xd18aec, 0xff6d65, 0xffab47,
 ];
-const SKY: u32 = 0x89bfff;
+const SKY: u32 = 0x115bcf;
 #[derive(Clone, Copy)]
 pub enum Cmd {
     Tab(usize),
@@ -39,12 +41,16 @@ pub enum Cmd {
     Toy(usize),
     #[cfg(target_os = "macos")]
     Grant,
+    #[cfg(target_os = "macos")]
+    Update,
 }
 pub struct Ui {
     fonts: [FontArc; 2],
     img: RgbaImage,
     buttons: Vec<(Rect, Cmd)>,
     pub tab: usize,
+    #[cfg(target_os = "macos")]
+    pub updates: crate::update::Updates,
     page: usize,
     older: usize,
     pub preference: Option<usize>,
@@ -76,10 +82,20 @@ pub fn panel(area: Rect, [x, y]: [f32; 2]) -> Rect {
     )
 }
 impl Ui {
-    pub fn portrait(&mut self, i: usize, actor: &mut crate::art::Actor, female: bool) {
-        actor.character(female, 0.6);
+    pub fn portrait(
+        &mut self,
+        i: usize,
+        actor: &mut crate::art::Actor,
+        female: bool,
+        condition: f32,
+    ) {
+        actor.character(female, 0.6, condition);
         let frame = actor.frame("idle", 0.46, 0, 1., [36., 57.]);
-        let mut portrait = small(&frame, 238, 178);
+        let mut portrait = small(
+            &imageops::crop_imm(&frame, 66, 79, 444, 332).to_image(),
+            238,
+            178,
+        );
         // FERRO returns premultiplied RGBA. imageops::overlay expects straight alpha.
         for pixel in portrait.pixels_mut() {
             let a = pixel[3] as u16;
@@ -130,6 +146,8 @@ impl Ui {
             img: RgbaImage::new(W as u32 * 2, H as u32 * 2),
             buttons: vec![],
             tab: 0,
+            #[cfg(target_os = "macos")]
+            updates: Default::default(),
             page: 0,
             older: 0,
             preference: None,
@@ -161,42 +179,37 @@ impl Ui {
         self.page = n
     }
     fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, col: u32) {
-        let c = rgb(col);
         let r = 2 * r.min(w / 2).min(h / 2);
-        let glass = matches!(col, CARD | RAIL | BG | MINT) && h > 18;
+        let mut c = rgb(col);
+        #[cfg(target_os = "macos")]
+        if col == BG {
+            c[3] = 221;
+            for k in 0..3 {
+                c[k] = (c[k] as u16 * 221 / 255) as u8;
+            }
+        }
         for j in 0..h * 2 {
             let d = (r - j).max(j + 1 - 2 * h + r).max(0);
             let inset = r - ((r * r - d * d) as f32).sqrt().round() as i32;
-            let fade = 1. - j as f32 / (2 * h) as f32;
             for i in inset..(w * 2 - inset) {
                 if let Some(p) = self
                     .img
                     .get_pixel_mut_checked((2 * x + i) as u32, (2 * y + j) as u32)
                 {
-                    *p = c;
-                    if glass {
-                        let edge = i == inset || i + 1 == w * 2 - inset || j == 0 || j == 2 * h - 1;
-                        let light = (1. - i as f32 / (2 * w) as f32) * fade;
-                        let glow = (fade * fade * if col == BG { 9. } else { 15. }
-                            + light * 10.
-                            + if edge { 27. + 76. * light } else { 0. })
-                            as u8;
-                        for k in 0..3 {
-                            p[k] = p[k].saturating_add(glow)
-                        }
-                        #[cfg(target_os = "macos")]
-                        {
-                            p[3] = match col {
-                                BG => 160,
-                                RAIL => 192,
-                                MINT => 239,
-                                _ => 154,
-                            };
-                            for k in 0..3 {
-                                p[k] = (p[k] as u16 * p[3] as u16 / 255) as u8
-                            }
-                        }
-                    }
+                    *p = if col == BLUE && h > 18 {
+                        rgb(tint(
+                            0x075eda,
+                            0x5148c7,
+                            (i + j) as f32 / (2 * (w + h)) as f32,
+                        ))
+                    } else if col == CARD
+                        && h > 18
+                        && (i <= inset + 1 || i >= w * 2 - inset - 2 || j < 2 || j >= 2 * h - 2)
+                    {
+                        rgb(LINE)
+                    } else {
+                        c
+                    };
                 }
             }
         }
@@ -234,7 +247,27 @@ impl Ui {
     }
     fn btn(&mut self, r: [i32; 4], text: &str, cmd: Cmd, selected: bool) {
         let [x, y, w, h] = r;
-        self.rect(x, y, w, h, h / 2, if selected { MINT } else { RAIL });
+        let tab = matches!(cmd, Cmd::Tab(_)) && y == 58;
+        let toggle = matches!(cmd, Cmd::Toggle(_));
+        if tab {
+            self.rect(x, y, w, h, 4, if selected { CARD } else { 0xe7edfa });
+            if selected {
+                self.rect(x + 1, y, w - 2, 2, 1, BLUE);
+            }
+        } else {
+            self.rect(
+                x,
+                y,
+                w,
+                h,
+                if toggle { 13 } else { 7 },
+                match (selected, toggle) {
+                    (true, true) => 0xd2f6ec,
+                    (true, false) => BLUE,
+                    _ => CARD,
+                },
+            );
+        }
         let font = self.fonts[1].as_scaled(14. * 2.19);
         let width = text
             .chars()
@@ -246,7 +279,17 @@ impl Ui {
             x + offset,
             y + (h - 16) / 2,
             14,
-            if selected { BG } else { INK },
+            if selected {
+                if tab {
+                    BLUE
+                } else if toggle {
+                    MINT
+                } else {
+                    CARD
+                }
+            } else {
+                INK
+            },
             text,
             true,
             w - 20,
@@ -423,20 +466,33 @@ impl Ui {
         let _ = ax;
         self.buttons.clear();
         self.img.fill(0);
-        self.rect(0, 0, 484, 602, 25, BG);
+        self.rect(0, 0, 484, 602, 17, BG);
         let cat = &life.cat;
         let n = &cat.needs;
         let b = &n.memory;
         let cfg = &life.cfg;
         let id = cats.iter().position(|p| p.id == cfg.id).unwrap_or(0);
-        self.rect(217, 6, 50, 3, 2, SUB);
-        self.text(22, 16, 24, INK, "Praline", true, 95);
-        self.rect(122, 27, 8, 8, 4, if life.pause { GOLD } else { MINT });
-        self.text(
-            137,
-            22,
+        self.rect(214, 4, 56, 3, 2, LINE);
+        self.rect(20, 12, 35, 35, 10, BLUE);
+        for (x, y) in [(25, 25), (31, 20), (39, 20), (45, 25)] {
+            self.rect(x, y, 5, 7, 2, 0xfefeff);
+        }
+        self.rect(30, 30, 15, 10, 5, 0xfefeff);
+        self.text(64, 17, 21, INK, "Praline", true, 80);
+        self.rect(
+            144,
+            15,
+            171,
+            28,
             14,
-            SUB,
+            if life.pause { 0xffecd4 } else { 0xdaf6ef },
+        );
+        self.rect(154, 26, 6, 6, 3, if life.pause { GOLD } else { MINT });
+        self.text(
+            166,
+            21,
+            14,
+            if life.pause { GOLD } else { MINT },
             if life.save_error {
                 "Échec de sauvegarde"
             } else if life.pause {
@@ -463,8 +519,8 @@ impl Ui {
             } else {
                 action(life.active.clip)
             },
-            false,
-            181,
+            true,
+            141,
         );
         self.btn(
             [325, 13, 91, 32],
@@ -484,14 +540,18 @@ impl Ui {
         .enumerate()
         {
             self.btn(
-                [20 + i as i32 * 90, 58, 85, 34],
+                [20 + i as i32 * 89, 58, 87, 34],
                 t,
                 Tab(*tab),
                 self.tab == *tab
                     || matches!(self.tab, 5 | 8) && *tab == 1
-                    || self.tab == 6 && *tab == 2
+                    || matches!(self.tab, 6 | 10) && *tab == 2
                     || matches!(self.tab, 4 | 9) && *tab == 0,
             )
+        }
+        #[cfg(target_os = "macos")]
+        if self.updates.available() {
+            self.rect(452, 61, 8, 8, 4, 0xe86920);
         }
         match self.tab {
             0 => {
@@ -508,7 +568,18 @@ impl Ui {
                     true,
                     195,
                 );
-                self.text(153, 152, 15, SUB, &cats[id].description, false, 190);
+                self.text(153, 149, 13, SUB, &cats[id].description, false, 189);
+                self.text(
+                    153,
+                    164,
+                    12,
+                    BLUE,
+                    &format!("{} · {}", cat.bond.shape(), cat.bond.temperament()),
+                    true,
+                    195,
+                );
+                self.buttons
+                    .push((Rect::new(149., 161., 199., 18.), Tab(10)));
                 self.btn([153, 179, 84, 31], "Mâle", Select(id, false), !cfg.female);
                 self.btn([242, 179, 97, 31], "Femelle", Select(id, true), cfg.female);
                 self.flower(405, 154, 38, &cat.affect.levels, None);
@@ -518,7 +589,7 @@ impl Ui {
                 self.bar(24, 245, 199, "Satiété", n.food, GOLD);
                 self.bar(257, 245, 199, "Hydratation", n.water, SKY);
                 self.bar(24, 292, 199, "Énergie", cat.energy, MINT);
-                self.bar(257, 292, 199, "Lien avec toi", cat.trust, 0xe5a9df);
+                self.bar(257, 292, 199, "Lien avec toi", cat.trust, 0xa63283);
                 for (i, (k, t)) in [
                     ("food", "Servir un repas"),
                     ("water", "Donner à boire"),
@@ -577,13 +648,13 @@ impl Ui {
                     (
                         "Dormir",
                         1. - cat.energy,
-                        0xc3b7ff,
+                        0x6844ca,
                         "Il cherche un endroit calme.",
                     ),
                     (
                         "Être caressé",
                         d.company,
-                        0xe5a9df,
+                        0xa63283,
                         "Il vient présenter sa joue.",
                     ),
                     ("Jouer", d.play, GOLD, "Il guette un mouvement."),
@@ -601,7 +672,7 @@ impl Ui {
                     (
                         "Marquer",
                         d.mark,
-                        0xe5a9df,
+                        0xa63283,
                         "Il frotte sa joue sur un appui.",
                     ),
                 ];
@@ -636,7 +707,7 @@ impl Ui {
                 );
                 self.rect(20, 143, 443, 236, 14, CARD);
                 self.text(34, 156, 12, SUB, "ENTRÉES", true, 114);
-                self.text(188, 156, 12, SUB, "1 024 NEURONES", true, 130);
+                self.text(187, 156, 12, SUB, "1 280 NEURONES", true, 130);
                 self.text(345, 156, 12, SUB, "SCORES", true, 103);
                 for (i, label) in SIGNALS.iter().enumerate() {
                     let y = 183 + i as i32 * 23;
@@ -667,9 +738,9 @@ impl Ui {
                     self.text(341, y, 14, c, act.label(), true, 112);
                     self.text(341, y + 19, 13, SUB, &format!("{score:+.2}"), false, 110);
                 }
-                for (j, &v) in b.context.iter().enumerate() {
+                for (j, &v) in b.context.iter().chain(&cat.bond.state).enumerate() {
                     let x = 161 + (j % 32) as i32 * 5;
-                    let y = 186 + (j / 32) as i32 * 5;
+                    let y = 181 + (j / 32) as i32 * 4 + if j >= 1024 { 6 } else { 0 };
                     self.rect(
                         x,
                         y,
@@ -728,7 +799,7 @@ impl Ui {
                     482,
                     13,
                     SUB,
-                    "Le vert indique une activation positive, l’ambre une négative.",
+                    "1 024 rapides et 256 lents. Vert positif, ambre négatif.",
                     false,
                     435,
                 );
@@ -809,7 +880,8 @@ impl Ui {
                 );
             }
             2 => {
-                self.text(22, 110, 20, INK, "Tempérament individuel", true, 340);
+                self.text(22, 110, 20, INK, "Tempérament individuel", true, 256);
+                self.btn([293, 106, 169, 32], "Vécu et silhouette ›", Tab(10), true);
                 let details = [
                     "Cherche des appuis inexplorés",
                     "Recherche le contact et les caresses",
@@ -863,14 +935,118 @@ impl Ui {
                     );
                 }
             }
+            10 => {
+                let bond = &cat.bond;
+                let [safe, contact] = bond.axes();
+                self.text(22, 109, 20, INK, "Vécu et silhouette", true, 286);
+                self.btn([319, 106, 143, 31], "‹ Caractère", Tab(2), false);
+                self.rect(20, 148, 443, 120, 12, CARD);
+                self.text(35, 161, 19, INK, bond.temperament(), true, 233);
+                self.text(
+                    293,
+                    164,
+                    14,
+                    SUB,
+                    &format!("{} interactions", bond.encounters),
+                    true,
+                    145,
+                );
+                self.bar(35, 196, 186, "Sécurité", (safe + 1.) * 0.5, MINT);
+                self.bar(249, 196, 196, "Besoin de lien", (contact + 1.) * 0.5, BLUE);
+                self.text(
+                    35,
+                    238,
+                    13,
+                    SUB,
+                    "Le lien va de solitaire à très dépendant.",
+                    false,
+                    406,
+                );
+                self.text(
+                    22,
+                    285,
+                    16,
+                    INK,
+                    &format!("Corpulence  ·  {}", bond.shape()),
+                    true,
+                    410,
+                );
+                for i in 0..9 {
+                    self.rect(
+                        22 + i * 49,
+                        316,
+                        44,
+                        7,
+                        3,
+                        if i == ((bond.condition + 1.) * 4.).round() as i32 {
+                            GOLD
+                        } else {
+                            LINE
+                        },
+                    );
+                }
+                self.text(22, 329, 12, SUB, "Très maigre", false, 100);
+                self.text(202, 329, 12, SUB, "Équilibré", false, 78);
+                self.text(425, 329, 12, SUB, "Obèse", false, 44);
+                self.rect(20, 359, 443, 178, 10, CARD);
+                self.text(33, 371, 15, INK, "Mémoire à long terme", true, 260);
+                self.text(
+                    289,
+                    373,
+                    12,
+                    SUB,
+                    &format!(
+                        "{} changement{}",
+                        bond.history.len(),
+                        if bond.history.len() > 1 { "s" } else { "" }
+                    ),
+                    false,
+                    151,
+                );
+                for j in 0..3 {
+                    self.rect(35, 403 + 42 * j, 410, 1, 0, RAIL);
+                }
+                for (i, color) in [MINT, BLUE, GOLD].into_iter().enumerate() {
+                    let dx = 407. / (bond.history.len().saturating_sub(1).max(1) as f32);
+                    for (j, pair) in bond.history.windows(2).enumerate() {
+                        self.wire(
+                            36 + (j as f32 * dx) as i32,
+                            445 - (pair[0][i] * 40.) as i32,
+                            36 + ((j + 1) as f32 * dx) as i32,
+                            445 - (pair[1][i] * 40.) as i32,
+                            color,
+                        );
+                    }
+                    self.text(
+                        38 + 137 * i as i32,
+                        505,
+                        13,
+                        color,
+                        ["Sécurité", "Lien", "Corpulence"][i],
+                        true,
+                        123,
+                    );
+                }
+                if bond.history.len() < 2 {
+                    self.text(
+                        46,
+                        419,
+                        14,
+                        SUB,
+                        "La courbe se dessinera au fil des expériences.",
+                        false,
+                        380,
+                    );
+                }
+            }
             3 => {
-                self.text(21, 113, 15, SUB, "TAILLE DU CHAT", true, 218);
+                self.text(21, 104, 14, SUB, "TAILLE DU CHAT", true, 218);
                 for (i, (name, s)) in [("Petit", 1.), ("Moyen", 1.6), ("Grand", 2.25)]
                     .iter()
                     .enumerate()
                 {
                     self.btn(
-                        [20 + 150 * i as i32, 140, 143, 34],
+                        [20 + 150 * i as i32, 126, 143, 31],
                         name,
                         Size(*s),
                         cfg.size == *s,
@@ -885,30 +1061,30 @@ impl Ui {
                     ("Mouvements à proximité", cfg.motion),
                 ];
                 for (i, (label, on)) in rows.iter().enumerate() {
-                    let y = 188 + i as i32 * 37;
+                    let y = 169 + i as i32 * 34;
                     #[cfg(windows)]
                     if i == 0 || i == 2 {
                         continue;
                     }
                     self.text(22, y + 6, 16, INK, label, true, 295);
                     self.btn(
-                        [361, y, 100, 32],
+                        [361, y, 100, 28],
                         if *on { "Activé" } else { "Désactivé" },
                         Toggle(i),
                         *on,
                     )
                 }
-                self.rect(20, 379, 443, 82, 12, CARD);
+                self.rect(20, 344, 443, 86, 10, CARD);
                 #[cfg(target_os = "macos")]
-                if ax == -1 {
-                    self.btn([33, 390, 217, 27], "Ouvrir Accessibilité", Grant, false)
+                if ax == -1 && cfg.inside {
+                    self.btn([30, 349, 204, 26], "Ouvrir Accessibilité", Grant, false)
                 } else {
                     self.text(
                         35,
-                        393,
+                        356,
                         14,
                         MINT,
-                        &if ax == -2 {
+                        &if ax == -2 || !cfg.inside {
                             "Exploration interne désactivée".into()
                         } else {
                             format!("Accès autorisé   ·   {ax} appuis internes")
@@ -918,10 +1094,10 @@ impl Ui {
                     )
                 }
                 #[cfg(windows)]
-                self.text(35, 393, 14, MINT, "Rebords des fenêtres", true, 403);
+                self.text(35, 356, 14, MINT, "Rebords des fenêtres", true, 403);
                 self.text(
                     35,
-                    427,
+                    378,
                     14,
                     INK,
                     &format!(
@@ -941,17 +1117,39 @@ impl Ui {
                     } else {
                         format!("Écran · {} mouvements remarqués", life.motion_count)
                     };
-                    self.text(23, 480, 14, SUB, &info, false, 435);
+                    self.text(35, 401, 13, SUB, &info, false, 410);
+                    self.rect(20, 439, 443, 104, 10, CARD);
+                    self.text(
+                        34,
+                        448,
+                        15,
+                        INK,
+                        &format!("Mises à jour  ·  Praline {}", crate::update::VERSION),
+                        true,
+                        255,
+                    );
+                    self.text(34, 473, 13, SUB, "Vérifier au démarrage", false, 226);
+                    self.btn(
+                        [318, 462, 130, 27],
+                        if cfg.auto_check {
+                            "Activé"
+                        } else {
+                            "Désactivé"
+                        },
+                        Toggle(5),
+                        cfg.auto_check,
+                    );
+                    let status = if self.updates.message.is_empty() {
+                        "Vérification manuelle"
+                    } else {
+                        &self.updates.message
+                    }
+                    .to_string();
+                    self.text(34, 507, 13, BLUE, &status, true, 236);
+                    if let Some(action) = self.updates.button() {
+                        self.btn([277, 499, 171, 33], action, Update, true);
+                    }
                 }
-                self.text(
-                    23,
-                    509,
-                    14,
-                    SUB,
-                    "Deux allers-retours du pointeur pour l’appeler.",
-                    false,
-                    435,
-                );
             }
             6 => {
                 self.text(22, 112, 19, INK, "Préférences apprises", true, 250);
@@ -1182,7 +1380,7 @@ impl Ui {
                 for (pos, c) in cats.iter().enumerate().skip(self.page * 9).take(9) {
                     let x = 20 + (pos % 3) as i32 * 150;
                     let y = 109 + ((pos / 3) % 3) as i32 * 129;
-                    self.rect(x, y, 143, 122, 12, if pos == id { 0x225348 } else { CARD });
+                    self.rect(x, y, 143, 122, 12, if pos == id { 0xdbf6ed } else { CARD });
                     imageops::overlay(
                         &mut self.img,
                         &self.portraits[pos],

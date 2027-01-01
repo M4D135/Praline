@@ -222,8 +222,8 @@ impl Scene {
                     Ok(create!(CreateBuffer, &desc, Some(&init)))
                 };
             let verts = (mesh.v.len() / 52) as u32;
-            let mut shapes = Vec::<i32>::with_capacity(verts as usize * 4);
-            for chunk in mesh.shape[16..].chunks_exact(6) {
+            let mut shapes = Vec::<i32>::with_capacity(verts as usize * 12);
+            for chunk in mesh.shape.chunks_exact(6) {
                 for p in chunk.chunks_exact(2) {
                     shapes.push(i16::from_le_bytes([p[0], p[1]]) as i32)
                 }
@@ -231,7 +231,7 @@ impl Scene {
             }
             let vb = buffer(mesh.v.as_ptr().cast(), mesh.v.len(), 52)?;
             let form = buffer(shapes.as_ptr().cast(), shapes.len() * 4, 16)?;
-            let srv = D3D11_SHADER_RESOURCE_VIEW_DESC {
+            let mut srv = D3D11_SHADER_RESOURCE_VIEW_DESC {
                 Format: DXGI_FORMAT_UNKNOWN,
                 ViewDimension: D3D_SRV_DIMENSION_BUFFER,
                 Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 {
@@ -242,6 +242,7 @@ impl Scene {
                 },
             };
             let vertex = create!(CreateShaderResourceView, &vb, Some(&srv));
+            srv.Anonymous.Buffer.Anonymous2.NumElements = verts * 3;
             let shape = create!(CreateShaderResourceView, &form, Some(&srv));
             let indices = buffer(mesh.i.as_ptr().cast(), mesh.i.len(), 0)?;
             Ok(Self {
@@ -297,14 +298,14 @@ impl Scene {
                 if n == 0 {
                     continue;
                 }
-                frame[944] = f32::from_bits(f);
+                frame[944] = f32::from_bits(if f == 1 { 3 + super::fibre_step(m) } else { f });
                 c.UpdateSubresource(&self.params, 0, None, frame.as_ptr().cast(), 0, 0);
                 ferro_dx_lot(
                     c.as_raw(),
                     u32::from(f == 0),
                     match f {
                         0 => self.n,
-                        1 => self.verts * 3,
+                        1 => self.verts / super::fibre_step(m) * 3,
                         _ => n,
                     },
                     0,

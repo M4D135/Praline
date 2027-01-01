@@ -49,7 +49,11 @@ Out mainVS(uint i:SV_VertexID){
             line = format!("{}mul({},float4({}", &a[..split - 1], &a[split..], b);
         }
         for (a, b) in [
-            ("float3(shape[i])", "(float3)shape[i].xyz"),
+            ("float3(shape[3*i])", "(float3)shape[3*i].xyz"),
+            (
+                "float3(shape[3*i+(mass<0.?1:2)])",
+                "(float3)shape[3*i+(mass<0.?1:2)].xyz",
+            ),
             ("v.j.", "joints."),
             ("mix(", "lerp("),
             ("powr(", "pow("),

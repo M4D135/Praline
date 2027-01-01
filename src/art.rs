@@ -44,6 +44,8 @@ pub struct Actor {
     scene: Scene,
     draw: Draw,
     pub sweep: Sweep,
+    pub angle: f32,
+    pub scale: f32,
     follow: Follow,
     release: End,
     _lib: libloading::Library,
@@ -129,6 +131,8 @@ impl Actor {
                 scene,
                 draw,
                 sweep,
+                angle: 0.,
+                scale: 2.25,
                 follow,
                 release,
                 _lib: lib,
@@ -152,8 +156,8 @@ impl Actor {
             })
         }
     }
-    pub fn character(&mut self, female: bool, warmth: f32) {
-        self.m[935] = if female { -1. } else { 1. };
+    pub fn character(&mut self, female: bool, warmth: f32, condition: f32) {
+        self.m[935] = (if female { -1. } else { 1. }) * (1. + 0.5 * condition.clamp(-1., 1.));
         self.warmth = warmth.clamp(0., 1.);
     }
     pub fn frame(
@@ -173,7 +177,23 @@ impl Actor {
         let time = if clip == "groom" {
             // Use only the sit-down of the source take. The head and paws
             // are choreographed together by the live grooming controller.
-            t.min(1. - t).min(0.17)
+            let q = (t.min(1. - t) / 0.19).clamp(0., 1.);
+            0.17 * (q - 0.026 * (q * std::f32::consts::TAU).sin())
+        } else if clip == "launch" {
+            // Reserve the last third for the drive through the hind paws.
+            // The final seven source poses previously ran in ~90 ms.
+            t + 0.125 * (t * std::f32::consts::PI).sin()
+        } else if matches!(clip, "run" | "sprint") {
+            // Give each change of support more frames, recovering the lost
+            // time in suspension. Both ends keep the same phase velocity.
+            let k = 2. * std::f32::consts::TAU;
+            t - 0.017 * ((k * (t - 0.078)).sin() + (k * 0.078).sin())
+        } else if clip == "rebound" {
+            t + 0.067 * (t * std::f32::consts::TAU).sin()
+        } else if clip == "turn" {
+            t + 0.039 * (t * std::f32::consts::TAU).sin()
+        } else if clip == "jump" && self.angle != 0. {
+            0.88 * t + 0.12 * t * t + 0.044 * (t * std::f32::consts::TAU).sin()
         } else if clip == "reach" {
             // Shorter dwell at maximum extension, slower rise and descent.
             let x = t.clamp(0., 1.);
@@ -236,9 +256,22 @@ impl Actor {
         // A continuous clock for the rib cage and ears. It must not reset
         // at a clip boundary or when a walk cycle loops.
         m[937] = (m[937] + dt.max(0.)).rem_euclid(std::f32::consts::TAU * 100.);
+        m[927] = if self.scale <= 1.1 {
+            1.
+        } else if self.scale < 2. {
+            2.
+        } else {
+            0.
+        };
         m[936] = m[924];
         m[942] = m[925];
         m[943] = m[926];
+        // Camera follows the line of approach, independently of skin
+        // interpolation. Retain the same framing on each side of the rim.
+        if self.angle != 0. {
+            m[912] = 0.29 + self.angle;
+            m[923] = 0.86 * (self.angle.abs() / 1.19).min(1.);
+        }
         let (sn, cs) = m[912].sin_cos();
         let (st, ct) = m[913].sin_cos();
         let right = Vec3::new(sn, 0., cs);
@@ -267,6 +300,9 @@ impl Actor {
             variant,
             (aim, self.motion),
         );
+        if clip == "jump" && self.angle != 0. {
+            crate::limbs::grip_sill(m, t);
+        }
         if f < 1. {
             crate::limbs::transition(&self.from, m, f)
         }
@@ -342,6 +378,11 @@ impl Actor {
         let mut dx = (center * (288 - (x0 + x1) / 2) as f32
             - (1. - center) * 1.5 * (64. + if m[922] > 1. { -body } else { body }))
             as i32;
+        // The turning cat pivots on the body. Framing by outer fur made
+        // the feet slide sideways at every flick of the tail.
+        if clip == "turn" || self.angle != 0. {
+            dx = (-96. - 1.5 * body * (cs / 0.29f32.cos()).clamp(-1., 1.)).round() as i32;
+        }
         dx = dx.max(-x0).min(575 - x1);
         let rise = if matches!(clip, "run" | "sprint") {
             (507 - y1).max(0).min((395 - y1 + y0).max(0))

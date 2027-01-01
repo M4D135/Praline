@@ -16,6 +16,7 @@ pub struct Settings {
     pub inside: bool,
     pub toy: usize,
     pub motion: bool,
+    pub auto_check: bool,
     pub panel: Option<[f32; 2]>,
 }
 impl Default for Settings {
@@ -30,6 +31,7 @@ impl Default for Settings {
             inside: false,
             toy: 0,
             motion: false,
+            auto_check: true,
             panel: None,
         }
     }
@@ -46,6 +48,7 @@ pub struct Life {
     pub cat: Cat,
     pub cfg: Settings,
     pub area: Rect,
+    pub depth: crate::depth::Depth,
     pub edges: Vec<Edge>,
     pub floor: Edge,
     pub ground: Edge,
@@ -121,6 +124,7 @@ impl Life {
             cfg,
             area,
             edges: vec![],
+            depth: Default::default(),
             floor,
             ground: floor,
             x,
@@ -364,6 +368,22 @@ impl Life {
             return;
         };
         self.prev_distance = None;
+        let interest = self
+            .cat
+            .needs
+            .memory
+            .context
+            .get(8)
+            .copied()
+            .unwrap_or_default();
+        self.depth.plan(
+            m,
+            self.queue.front().copied(),
+            self.x,
+            self.y,
+            self.cfg.size,
+            interest,
+        );
         self.active = m;
         self.phase = 0.;
         self.start = [self.x, self.y];
@@ -575,15 +595,14 @@ impl Life {
             + if disturbed { 0.29 } else { 0. }
             + if repeated { 0.053 } else { 0. };
         self.cat.stimulation = (self.cat.stimulation + stress * (1.15 - p * 0.56)).min(1.3);
-        let wary = self.cat.affect.wary();
+        let wary = self.cat.affect.wary().max(-self.cat.bond.axes()[0]);
         let calm = wary < 0.31 && !sensitive && self.cat.stimulation < 0.6 && rapid < 0.65;
-        let allowed: &[_] = if wary > 0.60 {
-            &[Leave]
-        } else if self.cat.stimulation >= 0.91 && (sensitive || rapid > 0.67 || disturbed) {
-            &[Leave, Hiss]
-        } else {
-            &[Cuddle, Leave]
-        };
+        let allowed: &[_] =
+            if self.cat.stimulation >= 0.91 && (sensitive || rapid > 0.67 || disturbed) {
+                &[Leave, Hiss]
+            } else {
+                &[Cuddle, Leave]
+            };
         let act = self.cat.choose(cue, 1. - rapid, 1., allowed);
         self.cat.touch_load = (self.cat.touch_load + 0.116 - 0.032 * p).min(1.3);
         let family = if act == Leave && calm {
@@ -642,7 +661,12 @@ impl Life {
                 }
             }
         };
-        self.cat.needs.drives.company *= if act == Cuddle { 0.21 } else { 0.64 };
+        if act == Cuddle || calm {
+            self.cat
+                .needs
+                .drives
+                .satisfy(Cuddle, if act == Cuddle { 0.48 } else { 0.19 });
+        }
         self.next_invite = self.tick + 60.;
         self.cat.learn(reward);
         self.next_play = self.tick + 2.;
@@ -836,6 +860,17 @@ impl Life {
         self.pursue(point, false);
         self.motion_goal = Some(point);
     }
+    fn avoid_call(&mut self) -> bool {
+        if self.cat.choose("pointer", 1., 1., &[Play, Leave]) != Leave {
+            return false;
+        }
+        self.rise();
+        self.wait("look", 0.48);
+        self.walk(self.x - self.dir * 77. * self.cfg.size, "walk");
+        self.next_call = self.tick + 2.;
+        self.next();
+        true
+    }
     pub fn call_from_panel(&mut self, panel: Rect) {
         if self.held || self.food.is_some() || self.pending_meal.is_some() {
             return;
@@ -846,6 +881,9 @@ impl Life {
             return;
         }
         self.stop();
+        if self.avoid_call() {
+            return;
+        }
         self.sound = Some("Miaou");
         self.next_play = self.tick + 4.;
         self.next_call = self.tick + 1.6;
@@ -896,6 +934,9 @@ impl Life {
         self.stop();
         self.rise();
         self.last_toy = point;
+        if called && self.avoid_call() {
+            return;
+        }
         if called {
             self.next_call = self.tick + 1.4;
             self.call_until = 0.;
@@ -1204,7 +1245,7 @@ impl Life {
         }
         if self.cat.affect.wary() < 0.24
             && self.tick > self.next_invite
-            && drives.company > 0.68
+            && drives.company > 0.68 - 0.35 * self.cat.bond.axes()[1]
             && self.cat.stimulation < 0.42
         {
             allowed.push(Cuddle);
@@ -1251,7 +1292,7 @@ impl Life {
         let b = &self.cat.needs.memory;
         match chosen {
             Cuddle => {
-                self.next_invite = self.tick + 78.;
+                self.next_invite = self.tick + 78. - 49. * self.cat.bond.axes()[1];
                 if self.pointer_ready && self.tick - self.last_notice < 8. {
                     let dir = (self.last_toy[0] - self.x).signum();
                     let dist = ((self.last_toy[0] - self.x).abs() / s - 32.).clamp(0., 110.);
@@ -1277,7 +1318,7 @@ impl Life {
                 self.wait(if flat { "curl" } else { "settle" }, 1.5);
                 self.wait(
                     if flat { "sleep" } else { "loaf" },
-                    9. + 13. * (1. - self.cat.energy) + fastrand::f32() * 6.,
+                    14. + 35. * (1. - self.cat.energy) + fastrand::f32() * 9.,
                 );
                 self.wait(if flat { "uncurl" } else { "rise" }, 1.12);
                 self.wait("stretch", 1.5);
@@ -1355,7 +1396,10 @@ impl Life {
             self.y = edge.y;
             if edge != self.floor {
                 let novel = !self.visited.iter().any(|e| e.nearby(edge));
-                self.cat.needs.drives.explore *= if novel { 0.17 } else { 0.74 };
+                self.cat
+                    .needs
+                    .drives
+                    .satisfy(Explore, if novel { 0.48 } else { 0.16 });
                 self.visited.push(edge);
                 if self.visited.len() > 7 {
                     self.visited.remove(0);
@@ -1429,17 +1473,17 @@ impl Life {
         self.motion_goal = None;
         if clip == "mark" {
             self.last_mark = Some(self.ground);
-            self.cat.needs.drives.mark = 0.;
+            self.cat.needs.drives.satisfy(Rub, 0.94);
             self.cat.learn(0.38);
         } else if let Some((kind, _, _)) = self.food.take() {
             match kind {
-                "food" => self.cat.needs.food = 1.,
+                "food" => {}
                 "water" => self.cat.needs.water = 1.,
                 _ => {
                     self.cat.needs.cooldown = 90.;
                     self.cat.stimulation = 0.;
                     self.cat.touch_load *= 0.38;
-                    self.cat.needs.drives.play *= 0.22;
+                    self.cat.needs.drives.satisfy(Play, 0.71);
                     self.cat.affect.pulse(0, 0.69, "mint");
                     self.next_play = self.tick + 6.;
                     self.wait("settle", 1.17);
@@ -1455,7 +1499,10 @@ impl Life {
                 return;
             }
         } else if playing && (matches!(clip, "swat" | "catch" | "reach") || self.bounce.is_some()) {
-            self.cat.needs.drives.play *= if self.hit { 0.18 } else { 0.68 };
+            self.cat
+                .needs
+                .drives
+                .satisfy(Play, if self.hit { 0.46 } else { 0.14 });
             self.bounce = None;
             self.cat.learn(if self.hit { 0.8 } else { -0.08 });
             let rest = if self.hit && self.variant.is_multiple_of(2) {
@@ -1504,6 +1551,7 @@ impl Life {
             },
             matches!(clip, "loaf" | "sleep"),
         );
+        let previous_phase = self.phase;
         self.phase = (self.phase + dt / m.time).min(1.);
         if self.held {
             if clip == "lift" && self.phase >= 1. {
@@ -1521,7 +1569,9 @@ impl Life {
                 *level += (1. - *level) * (dt / (m.time * (1. - t) + dt)).clamp(0., 1.)
             };
             if clip == "eat" {
-                fill(&mut self.cat.needs.food)
+                self.cat
+                    .bond
+                    .ingest(&mut self.cat.needs.food, 0.5 * (t - previous_phase))
             } else {
                 fill(&mut self.cat.needs.water)
             }
@@ -1542,11 +1592,19 @@ impl Life {
                     (t - a * 0.5) / (1. - a)
                 }
             };
+            let f = if clip == "jump" && self.depth.climb.is_some() {
+                let u = (t / 0.58).min(1.);
+                u * u * (3. - 2. * u)
+            } else {
+                f
+            };
             self.x = self.start[0] + (m.x - self.start[0]) * f;
         }
         if matches!(clip, "walk" | "stalk" | "run" | "sprint") {
-            let d = &mut self.cat.needs.drives.wander;
-            *d = (*d - (self.x - prev[0]).abs() / (430. * self.cfg.size)).max(0.);
+            self.cat
+                .needs
+                .drives
+                .satisfy(Walk, (self.x - prev[0]).abs() / (720. * self.cfg.size));
         }
         if matches!(clip, "jump" | "bound" | "fall") {
             let dy = m.edge.y - self.start[1];
@@ -1557,7 +1615,11 @@ impl Life {
                 room.min(self.cfg.size * if clip == "bound" { 44. } else { 68. })
             };
             let arc = (((-dy).max(0.) + h).sqrt() + (dy.max(0.) + h).sqrt()).powi(2);
-            self.y = self.start[1] + dy * t - arc * t * (1. - t);
+            self.y = if clip == "jump" && self.depth.climb.is_some() {
+                self.start[1] + dy * (1. - (1. - t).powi(2))
+            } else {
+                self.start[1] + dy * t - arc * t * (1. - t)
+            };
             self.x = self.floor.at(self.x, self.cfg.size);
             let descending = m.edge.y > self.start[1] + 5.;
             let surfaces = self
@@ -2028,7 +2090,11 @@ mod tests {
         l.update(0.4);
         assert!(l.cat.needs.drives.mark > 0.95);
         l.update(0.55);
-        assert_eq!(l.cat.needs.drives.mark, 0.);
+        assert!(l.cat.needs.drives.mark > 0.95);
+        l.cat.tick(22., 0., false);
+        assert!(l.cat.needs.drives.mark < 0.29);
+        l.cat.tick(60., 0., false);
+        assert!(l.cat.needs.drives.mark < 0.34);
         assert_eq!(l.last_mark, Some(l.floor));
     }
     #[test]

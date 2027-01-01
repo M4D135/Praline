@@ -172,7 +172,12 @@ unsafe fn status() {
     let _: () = msg_send![button,setTarget:target];
     let _: () = msg_send![button,setAction:sel!(praline:)];
 }
+#[path = "surface_mac.rs"]
+mod surface_mac;
 struct Panel {
+    surface: surface_mac::Frames,
+    layer: Id,
+    interactive: bool,
     window: Id,
     view: Id,
     bitmap: Id,
@@ -207,8 +212,8 @@ impl Panel {
             if let Some(cls) = cls {
                 let a: Id = msg_send![cls, alloc];
                 let glass: Id = msg_send![a,initWithFrame:rect];
-                let _: () = msg_send![glass,setCornerRadius:25.0f64];
-                let tint: Id = msg_send![class!(NSColor),colorWithSRGBRed:0.04f64 green:0.08f64 blue:0.13f64 alpha:0.42f64];
+                let _: () = msg_send![glass,setCornerRadius:17.0f64];
+                let tint: Id = msg_send![class!(NSColor),colorWithSRGBRed:0.84f64 green:0.89f64 blue:0.98f64 alpha:0.26f64];
                 let _: () = msg_send![glass,setTintColor:tint];
                 let _: () = msg_send![glass,setContentView:view];
                 let _: () = msg_send![w,setContentView:glass];
@@ -221,13 +226,22 @@ impl Panel {
                 let _: () = msg_send![blur,addSubview:view];
                 let _: () = msg_send![w,setContentView:blur];
             }
-            let dark: Id = msg_send![class!(NSAppearance),appearanceNamed:obj(&ns("NSAppearanceNameDarkAqua"))];
-            let _: () = msg_send![w,setAppearance:dark];
+            let light: Id =
+                msg_send![class!(NSAppearance),appearanceNamed:obj(&ns("NSAppearanceNameAqua"))];
+            let _: () = msg_send![w,setAppearance:light];
             let _: () = msg_send![w,setHasShadow:YES];
         } else {
             let _: () = msg_send![w,setContentView:view];
         }
+        let layer = if level == 3 {
+            surface_mac::Frames::attach(view)
+        } else {
+            NIL
+        };
         Self {
+            layer,
+            interactive: false,
+            surface: surface_mac::Frames::default(),
             window: w,
             view,
             bitmap: NIL,
@@ -236,6 +250,15 @@ impl Panel {
         }
     }
     unsafe fn paint(&mut self, top: f64, r: Rect, img: &RgbaImage, interactive: bool) {
+        if !self.layer.is_null() && self.surface.present(self.layer, img) {
+            self.position(top, r, interactive);
+            return;
+        }
+        if !self.layer.is_null() {
+            let _: () = msg_send![self.view,setWantsLayer:NO];
+            let _: () = msg_send![self.view,setLayer:NIL];
+            self.layer = NIL;
+        }
         let (w, h) = img.dimensions();
         if self.size != (w, h) {
             if !self.bitmap.is_null() {
@@ -260,7 +283,13 @@ impl Panel {
         let _: () = msg_send![im,setSize:points];
         let _: () = msg_send![self.view,setImage:im];
         let _: () = msg_send![im, release];
-        let _: () = msg_send![self.window,setIgnoresMouseEvents:if interactive{NO}else{YES}];
+        self.position(top, r, interactive);
+    }
+    unsafe fn position(&mut self, top: f64, r: Rect, interactive: bool) {
+        if self.interactive != interactive {
+            let _: () = msg_send![self.window,setIgnoresMouseEvents:if interactive{NO}else{YES}];
+            self.interactive = interactive;
+        }
         if self.last != r {
             let frame = Box2 {
                 x: r.x.round() as f64,
@@ -282,6 +311,7 @@ pub struct Host {
     panels: Vec<Panel>,
     top: f64,
     pub area: Rect,
+    pub windows: Vec<Rect>,
     observer: ax::Observer,
     pub count: i32,
     icons: Vec<Edge>,
@@ -326,6 +356,7 @@ impl Host {
                 app,
                 area,
                 top,
+                windows: vec![],
                 panels: [3, 4, 8].map(|level| Panel::new(level)).into(),
                 observer: ax::Observer::new(),
                 count: -2,
@@ -402,6 +433,10 @@ impl Host {
                 .map(|(_, r)| *r);
             let front = win.map(|window| Focus { pid, window, area });
             let w: Vec<_> = all.iter().map(|(_, r)| *r).collect();
+            self.windows.clear();
+            if windows_on {
+                self.windows.extend_from_slice(&w);
+            }
             let mut result = if windows_on {
                 window_edges(&w, area, s)
             } else {
@@ -457,7 +492,10 @@ impl Host {
     }
     pub fn hide(&self, i: usize) {
         unsafe {
-            let _: () = msg_send![self.panels[i].window,orderOut:NIL];
+            let visible: BOOL = msg_send![self.panels[i].window, isVisible];
+            if visible == YES {
+                let _: () = msg_send![self.panels[i].window,orderOut:NIL];
+            }
         }
     }
     pub fn silence(&mut self) {

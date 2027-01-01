@@ -119,7 +119,7 @@ impl Scene {
                 tex,
                 vertices: buffer(&mesh.v),
                 indices: buffer(&mesh.i),
-                shape: buffer(&mesh.shape[16..]),
+                shape: buffer(&mesh.shape),
             })
         })
     }
@@ -159,7 +159,8 @@ impl Scene {
                 if n == 0 {
                     continue;
                 }
-                enc.set_vertex_bytes(3, 4, (&f as *const u32).cast());
+                let pass_id = if f == 1 { 3 + super::fibre_step(m) } else { f };
+                enc.set_vertex_bytes(3, 4, (&pass_id as *const u32).cast());
                 if f == 0 {
                     enc.draw_indexed_primitives(
                         MTLPrimitiveType::Triangle,
@@ -173,7 +174,7 @@ impl Scene {
                         MTLPrimitiveType::Triangle,
                         0,
                         if f == 1 {
-                            self.vertices.length() / 52 * 3
+                            self.vertices.length() / 52 / super::fibre_step(m) as u64 * 3
                         } else {
                             n as u64
                         },

@@ -518,3 +518,93 @@ pub fn catnip_reel(
     }
     Ok(())
 }
+
+// Sample every source key, including every procedural wash. Save the two
+// neighbouring frames and the offending pose together for visual diagnosis.
+pub fn inspect(
+    root: &std::path::Path,
+    lib: &std::path::Path,
+    p: &Profile,
+    dir: &std::path::Path,
+) -> Result<(), String> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let clips: std::collections::BTreeMap<String, [usize; 3]> = serde_json::from_slice(
+        &std::fs::read(root.join("motion.json")).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    let mut log = std::io::BufWriter::new(
+        std::fs::File::create(dir.join(format!("{}.csv", p.id))).map_err(|e| e.to_string())?,
+    );
+    writeln!(log, "clip,variant,i,n,silhouette,muzzle,paw,lowest_pad").unwrap();
+    fastrand::seed(514);
+    let mut a = Actor::load(root, lib, p)?;
+    for (name, [_, n, count]) in clips {
+        let clip = name.as_str();
+        let variants = if matches!(clip, "groom" | "recoil") {
+            5
+        } else {
+            count
+        };
+        let aim = match clip {
+            "reach" => [45., 86.],
+            "catch" => [55., 14.],
+            _ => [48., 44.],
+        };
+        let mut sheet =
+            RgbaImage::from_pixel(7 * 232, variants as u32 * 174, Rgba([232, 236, 237, 255]));
+        for v in 0..variants {
+            let mut last = None::<(RgbaImage, [f32; 2], [f32; 2])>;
+            let mut peak = 0.;
+            for i in 0..n {
+                let t = i as f32 / (n - 1) as f32;
+                let img = a.frame(clip, t, v, if i == 0 { 1. } else { 1. / 60. }, aim);
+                let mut stamp = |j: &RgbaImage, col: i64| {
+                    let small = imageops::resize(j, 232, 174, imageops::FilterType::Triangle);
+                    if col >= 5 {
+                        let blank = RgbaImage::from_pixel(232, 174, Rgba([232, 236, 237, 255]));
+                        imageops::replace(&mut sheet, &blank, 232 * col, v as i64 * 174);
+                    }
+                    imageops::overlay(&mut sheet, &small, 232 * col, v as i64 * 174);
+                };
+                if i == 0 || i == n / 4 || i == n / 2 || i == 3 * n / 4 || i + 1 == n {
+                    stamp(&img, (t * 4.).round() as i64);
+                }
+                let mut diff = [0.; 3];
+                if let Some((old, m, paw)) = &last {
+                    let mut area = 0;
+                    let mut delta = 0;
+                    for (left, right) in old.pixels().zip(img.pixels()) {
+                        area += usize::from(right[3] > 120);
+                        delta += usize::from((left[3] > 120) != (right[3] > 120));
+                    }
+                    if area < 500 {
+                        return Err(format!("{} {clip} {v} #{i}", p.id));
+                    }
+                    diff = [
+                        100. * delta as f32 / area as f32,
+                        (a.muzzle[0] - m[0]).hypot(a.muzzle[1] - m[1]),
+                        (a.paw[0] - paw[0]).hypot(a.paw[1] - paw[1]),
+                    ];
+                    if diff[0] > peak {
+                        peak = diff[0];
+                        stamp(old, 5);
+                        stamp(&img, 6);
+                    }
+                }
+                let low = a.pads.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+                writeln!(
+                    log,
+                    "{clip},{v},{i},{n},{:.2},{:.2},{:.2},{low:.2}",
+                    diff[0], diff[1], diff[2]
+                )
+                .map_err(|e| e.to_string())?;
+                last = Some((img, a.muzzle, a.paw));
+            }
+        }
+        sheet
+            .save(dir.join(format!("{}-{clip}.png", p.id)))
+            .map_err(|e| e.to_string())?;
+    }
+    log.flush().map_err(|e| e.to_string())
+}

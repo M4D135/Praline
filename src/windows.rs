@@ -58,6 +58,7 @@ fn workarea() -> Rect {
 }
 pub struct Host {
     pub area: Rect,
+    pub windows: Vec<Rect>,
     pub count: i32,
     panels: [HWND; 3],
     icon: NOTIFYICONDATAW,
@@ -106,6 +107,7 @@ impl Host {
             Shell_NotifyIconW(NIM_ADD, &icon);
             Self {
                 area: workarea(),
+                windows: vec![],
                 count: -2,
                 panels,
                 icon,
@@ -139,7 +141,8 @@ impl Host {
                 EnumWindows(Some(collect), (&mut windows as *mut Vec<Rect>) as isize);
             }
         }
-        distinct(window_edges(&windows, self.area, s))
+        self.windows = windows;
+        distinct(window_edges(&self.windows, self.area, s))
     }
     pub fn paint(&mut self, i: usize, r: Rect, img: &RgbaImage, interactive: bool) {
         unsafe {

@@ -661,3 +661,142 @@ fn grooming() {
         }
     }
 }
+
+#[test]
+#[cfg(target_os = "macos")]
+#[ignore = "Rendu des franchissements de fenêtre, deux angles"]
+fn window_perch() {
+    use image::{imageops, Rgba, RgbaImage};
+    use std::io::Write;
+    let lib = Path::new(".build/target/release/libpraline_ferro.dylib");
+    let dir = Path::new("work/poses");
+    std::fs::create_dir_all(dir).unwrap();
+    let mut pipe = std::env::var_os("PRALINE_REEL")
+        .map(|path| std::fs::OpenOptions::new().write(true).open(path).unwrap());
+    fastrand::seed(567);
+    for p in profiles().iter().take(2) {
+        let mut actor = Actor::load(Path::new(ROOT), lib, p).unwrap();
+        for behind in [true, false] {
+            let area = Rect::new(0., 0., 384., 448.);
+            let mut l = Life::new(
+                cat(p, 126),
+                Settings {
+                    size: 1.55,
+                    ..Default::default()
+                },
+                area,
+            );
+            let win = Rect::new(40., 207., 310., if behind { 118. } else { 262. });
+            let goal = win.ledge();
+            l.depth.windows.push(win);
+            l.scan(area, vec![goal]);
+            l.x = 125.;
+            l.dir = 1.;
+            l.wait("idle", 0.30);
+            l.wait("launch", 0.56);
+            l.push("jump", 0.73, 216., goal);
+            l.wait("land", 0.57);
+            l.wait("idle", 1.3);
+            l.next();
+            let bg = RgbaImage::from_fn(768, 896, |x, y| {
+                let mut color = [220, 230, 246, 255];
+                if win.contains(x as f32 / 2., y as f32 / 2.) {
+                    color = if y < 461 {
+                        [46, 76, 144, 255]
+                    } else {
+                        [250, 251, 255, 255]
+                    };
+                    for cx in [110., 132., 154.] {
+                        if (x as f32 - cx).hypot(y as f32 - 437.) < 5. {
+                            color = [170, 209, 255, 255]
+                        }
+                    }
+                }
+                Rgba(color)
+            });
+            let mut sheet = RgbaImage::new(6 * 192, 4 * 224);
+            let mut count = 0;
+            for i in 0..162 {
+                l.update(1. / 60.);
+                let (img, r) = crate::pose(&mut l, &mut actor, 1. / 60., [0.; 2]);
+                let mut out = bg.clone();
+                let mut im = imageops::resize(
+                    &img,
+                    (r.w * 2.) as u32,
+                    (r.h * 2.) as u32,
+                    imageops::FilterType::Triangle,
+                );
+                for px in im.pixels_mut() {
+                    if px[3] > 0 {
+                        for k in 0..3 {
+                            px[k] = (px[k] as u16 * 255 / px[3] as u16).min(255) as u8;
+                        }
+                    }
+                }
+                imageops::overlay(
+                    &mut out,
+                    &im,
+                    (r.x * 2.).round() as i64,
+                    (r.y * 2.).round() as i64,
+                );
+                if let Some(ref mut w) = pipe {
+                    w.write_all(out.as_raw()).unwrap();
+                }
+                if l.active.clip == "jump" {
+                    assert_eq!(l.depth.climb.unwrap().behind, behind);
+                    count += 1;
+                }
+                if i % 5 == 0 && (10..130).contains(&i) {
+                    let pos = (i - 10) / 5;
+                    imageops::replace(
+                        &mut sheet,
+                        &imageops::resize(&out, 192, 224, imageops::FilterType::Triangle),
+                        pos % 6 * 192,
+                        pos / 6 * 224,
+                    );
+                }
+            }
+            assert!(count >= 40);
+            assert_eq!(l.ground, goal);
+            sheet
+                .save(dir.join(format!(
+                    "{}-{}.png",
+                    p.id,
+                    if behind { "face" } else { "dos" }
+                )))
+                .unwrap();
+        }
+    }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+#[ignore = "Silhouettes extrêmes et appuis FERRO"]
+fn body_condition() {
+    use image::{imageops, Rgba, RgbaImage};
+    let lib = Path::new(".build/target/release/libpraline_ferro.dylib");
+    let mut sheet = RgbaImage::from_pixel(3 * 480, 4 * 324, Rgba([232, 236, 237, 255]));
+    for (row, p) in profiles().iter().take(2).enumerate() {
+        let mut a = Actor::load(Path::new(ROOT), lib, p).unwrap();
+        for (i, (clip, t)) in [("idle", 0.5), ("turn", 0.5)].into_iter().enumerate() {
+            let mut last = 0;
+            for (j, mass) in [-1., 0., 1.].into_iter().enumerate() {
+                a.character(false, 0.6, mass);
+                let im = a.frame(clip, t, 0, 1., [36., 57.]);
+                let area = im.pixels().filter(|p| p[3] > 140).count();
+                eprintln!("{} {clip} {mass} {area} {:?}", p.id, a.pads);
+                assert!(area > last);
+                last = area;
+                let small = imageops::resize(&im, 480, 360, imageops::FilterType::Triangle);
+                imageops::overlay(
+                    &mut sheet,
+                    &small,
+                    480 * j as i64,
+                    (2 * row + i) as i64 * 324 - 15,
+                );
+            }
+        }
+    }
+    std::fs::create_dir_all("work/poses").unwrap();
+    sheet.save("work/poses/Corpulence.png").unwrap();
+}

@@ -5,45 +5,19 @@ struct Out { float4 pos [[position]]; float3 n; float2 uv; float3 eye; float sho
 vertex Out skinMesh(uint i [[vertex_id]], const device Vertex* mesh [[buffer(0)]],
                     constant float4x4* bones [[buffer(1)]], constant float4& cam [[buffer(2)]], constant int& fuzz [[buffer(3)]], constant float& floorY [[buffer(4)]], constant float4& expression [[buffer(5)]], constant float4* style [[buffer(6)]], const device packed_short3* shape [[buffer(7)]]) {
     uint endpoint = i%3; if(fuzz==2) { uint c=i%6; endpoint=c==0||c==3?0:c==1?1:c==5?2:3; }
-    if(fuzz==1) i/=3; if(fuzz==2) i/=6;
+    if(fuzz==1) i/=3; if(fuzz>=5) i=(i/3)*uint(fuzz-3); if(fuzz==2) i/=6;
     Vertex v = mesh[i];
     float4x4 m = bones[v.j.x]*v.w.x + bones[v.j.y]*v.w.y + bones[v.j.z]*v.w.z + bones[v.j.w]*v.w.w;
-    float3 bind = float3(v.p) + float3(shape[i])/32767.;
+    float build = sign(style[1].w);
+    float mass = build == 0. ? 0. : clamp(2.*(abs(style[1].w)-1.),-1.,1.);
+    float3 neutral = float3(shape[3*i]);
+    float3 change = float3(shape[3*i+(mass<0.?1:2)]);
+    float3 bind = float3(v.p) + (neutral+abs(mass)*change)/32767.;
     float mask = cam.z<0 ? smoothstep(.338,.495,v.p.y)*smoothstep(.202,.351,v.p.z) : smoothstep(.329,.467,v.p.y)*smoothstep(.212,.33,v.p.z);
-    if(cam.z<0) {
-        // Correct the chest in bind space. Carry the chin forward as the neck turns.
-        float chest = smoothstep(.18,.355,bind.y)*smoothstep(.285,.51,bind.z);
-        float collar = smoothstep(.29,.47,bind.y);
-        bind.z -= chest*mix(.078,.039,collar)*(1.-mask);
-        bind.x *= 1.-.09*smoothstep(.32,.405,bind.y)*(1.-smoothstep(.41,.488,bind.y))*smoothstep(.3,.45,bind.z);
-
-        bind.x *= 1.-.15*chest*(1.-mask);
-        bind.z -= .032*smoothstep(.13,.25,bind.y)*(1.-smoothstep(.31,.422,bind.y))*smoothstep(.28,.432,bind.z);
-        bind.y -= .012*exp(-powr(abs((bind.z-.26)*7.),2.))*smoothstep(.29,.44,bind.y)*(1.-mask);
-        float waist = smoothstep(-.05,.05,bind.z)*(1.-smoothstep(.05,.21,bind.z));
-        bind.y += waist*(1.-smoothstep(.16,.29,bind.y))*.017;
-        bind.x *= 1.-waist*.09;
-    }
-    // Reshape the rib cage and paired forelegs before skinning. The hands
-    // stay broad at the pads and taper above the carpus. The same field
-    // applies to the skin and every strand of fur.
-    float build = style[1].w;
-    float breast = smoothstep(.16,.34,v.p.z)*(1.-mask);
-    float fore = smoothstep(.215,.292,v.p.z)*(1.-smoothstep(.19,.274,v.p.y));
-    float shaft = fore*smoothstep(.029,.073,v.p.y);
-    float toe = fore*(1.-smoothstep(.019,.055,v.p.y));
-    float center = (cam.z<0?.342:.323) + .018*smoothstep(.15,.23,v.p.y);
-    bind.z -= (bind.z-center)*shaft*(.19-.045*build);
-    bind.x += sign(v.p.x)*fore*(.017-.18*(abs(v.p.x)-.063));
-    bind.x += (bind.x-sign(v.p.x)*.079)*(.19*toe+.055*build*fore);
-    bind.y += .006*toe*smoothstep(.001,.019,v.p.y);
-    float keel = breast*smoothstep(.183,.287,v.p.y)*(1.-smoothstep(.302,.411,v.p.y));
-    bind.y += keel*(.031-.009*build);
-    bind.z -= breast*smoothstep(.27,.44,v.p.z)*smoothstep(.178,.32,v.p.y)*(cam.z<0?.019:.036);
     float trunk = smoothstep(-.214,-.075,v.p.z)*(1.-mask)*smoothstep(.16,.296,v.p.y);
-    bind.x *= 1.+build*(.118*trunk+.062*mask);
-    bind.y += build*trunk*(v.p.y-.342)*.097;
-    bind.z += build*.013*trunk*smoothstep(.17,.375,v.p.z);
+    bind.x *= 1.+build*(.081*trunk+.05*mask);
+    bind.y += build*trunk*(v.p.y-.342)*.075;
+    bind.z += build*.006*trunk*smoothstep(.17,.375,v.p.z);
     float4 body = style[2];
     float time = body.y;
     float inhale = sin(2.07*time+.41*sin(.53*time));
@@ -51,7 +25,7 @@ vertex Out skinMesh(uint i [[vertex_id]], const device Vertex* mesh [[buffer(0)]
     bind.x *= 1.+.037*ribs*inhale;
     bind.y += .0038*ribs*inhale;
     int coat = int(style[0].w);
-    float face = mask * smoothstep(.405,.50,bind.y);
+    if (mask>0.) {
 
     float ear = (cam.z<0 ? smoothstep(.593,.68,bind.y) : smoothstep(.562,.648,bind.y))*mask;
     float listen = smoothstep(.989,1.,sin(time*1.17+.84*sin(time*.73)+sign(bind.x)*1.63));
@@ -67,10 +41,13 @@ vertex Out skinMesh(uint i [[vertex_id]], const device Vertex* mesh [[buffer(0)]
     bind.y -= style[3].z*.021*jaw;
     bind.z -= style[3].z*.006*jaw;
     bind.x += sign(local.x)*.003*expression.z*jaw;
+    }
     if (coat==9) bind += float3(v.n)*.004*cos(285.*bind.z+74.*bind.y);
+    if(expression.y>0.) {
     float scruff = exp(-dot((bind-float3(0,.466,.319))*float3(15,18,16),(bind-float3(0,.466,.319))*float3(15,18,16)));
     bind.y += expression.y*.042*scruff;
     bind.z += expression.y*.019*scruff;
+    }
     float neckWeight = 1.-abs(2.*mask-1.);
     m = max(0.,1.-2.*mask)*m + neckWeight*bones[56] + max(0.,2.*mask-1.)*bones[55];
     float fibre = 0.;
@@ -80,7 +57,7 @@ vertex Out skinMesh(uint i [[vertex_id]], const device Vertex* mesh [[buffer(0)]
     lay = mix(lay,float3(0,-.77,-.41),mask);
     float3 tangent = normalize(lay-restN*dot(restN,lay)+restN*.065);
     float3 groom = normalize(tangent + restN*.39);
-    if (fuzz) {
+    if (fuzz==1 || fuzz>=5) {
         uint h = i*747796405u+2891336453u;
         h = ((h>>((h>>28u)+4u))^h)*277803737u;
         float3 random = float3(h&255u,(h>>8)&255u,(h>>16)&255u)/255.;
@@ -104,7 +81,7 @@ vertex Out skinMesh(uint i [[vertex_id]], const device Vertex* mesh [[buffer(0)]
             bind += flow*len;
             fibre += .07;
         } else {
-            bind += normalize(cross(flow,n)+float3(.01))*(endpoint==1?.0019:-.0019);
+            bind += normalize(cross(flow,n)+float3(.01))*(endpoint==1?.0019:-.0019)*(fuzz>=5?1.32:1.);
             bind += n*.001;
         }
     }
@@ -147,7 +124,10 @@ vertex Out skinMesh(uint i [[vertex_id]], const device Vertex* mesh [[buffer(0)]
     float y = dot(p,up);
     // Compress the fur at the floor rather than suspending the body from a stray toe or hair.
     float contact = y-floorY;
-    y = max(y,floorY) + log(1.+exp(-abs(contact)*31.))/31.;
+    if (contact<.060) {
+        float c = saturate((contact+.028)/.088);
+        y = floorY + c*c*(.092-.032*c);
+    }
     if (fuzz==2) {
         uint strand = i / 12;
         float signSide = strand<6 ? -1. : 1.;
@@ -202,6 +182,17 @@ fragment float4 fur(Out v [[stage_in]], texture2d<float> tex [[texture(0)]], con
     if (v.fibre>4.) return float4(.82,.77,.64,1.);
     float3 base = tex.sample(samp,v.uv,level(1.65)).rgb;
     float3 n = normalize(v.n);
+    // Curved ridges alter both the silhouette and the light response on
+    // lean flanks. Keep the effect under the longer guard hairs.
+    float lean = 1.-smoothstep(.5,.83,abs(style[1].w));
+    if (lean>0. && v.rest.z>.042 && v.rest.z<.294) {
+        float3 r = v.rest;
+        float flank = smoothstep(.042,.12,r.z)*(1.-smoothstep(.212,.294,r.z))*
+                      smoothstep(.193,.249,r.y)*(1.-smoothstep(.331,.418,r.y))*smoothstep(.038,.082,abs(r.x));
+        float a = 143.*(r.z-.34*r.y+.65*(r.y-.315)*(r.y-.315))+2.*sin(12.*r.z);
+        n = normalize(n + float3(-v.eye.z,1.3*(r.y-.315)-.34,v.eye.x)*(-.49*lean*flank*sin(a)));
+        base *= 1.+lean*flank*(.064*cos(a)-.022);
+    }
     float3 sun = normalize(float3(-0.55,0.84,0.63));
     float key = saturate((dot(n,sun)+.32)/1.32);
     float ambient = .635 + .113*n.y;
@@ -217,7 +208,8 @@ fragment float4 fur(Out v [[stage_in]], texture2d<float> tex [[texture(0)]], con
     ginger = mix(ginger,float3(1.,0.96,0.85),bib);
     float keep = max(1.0-smoothstep(0.038,0.153,luma),smoothstep(0.02,0.1,base.g-base.r));
     ginger = mix(ginger,base,keep*smoothstep(.44,.49,v.rest.y)*smoothstep(.425,.48,v.rest.z));
-    float edge = pow(1.0-saturate(dot(n,v.eye)),3.0)*saturate(n.y+0.52);
+    float rim = 1.-saturate(abs(dot(n,v.eye)));
+    float edge = rim*rim*rim*saturate(n.y+0.52);
     float3 color = mix(base * float3(1.08,1.035,0.98),ginger,v.shorthair) * light + edge * float3(0.235,0.181,0.112);
     float strand = dot(normalize(v.flow), normalize(v.eye+sun));
     float sheen = pow(saturate(1.-strand*strand),12.)*saturate(dot(n,sun)+.12);
@@ -270,8 +262,13 @@ fragment float4 fur(Out v [[stage_in]], texture2d<float> tex [[texture(0)]], con
     float back = max(0.,dot(n,normalize(float3(.65,.29,-.65))));
     color += float3(.04,.062,.093)*(1.-key)*(.55+.45*n.y);
     color += float3(.19,.132,.066)*back*edge + sheen*float3(.025,.037,.046);
+    float bounce = saturate(-n.y)*(.24+.76*smoothstep(.024,.20,p.y));
+    color += float3(.083,.055,.036)*bounce*base;
+    float inside = (1.-smoothstep(.01,.055,abs(p.x)))*(1.-smoothstep(.18,.29,p.y));
+    color *= 1.-.19*inside;
     float3 shoulder = max(color-float3(.84,.84,.84),float3(0.,0.,0.));
     color -= shoulder*shoulder/(shoulder+.15);
+    if (p.z<.443 || p.y<.428) return float4(saturate(color*1.04-0.024),1);
     float x = v.shorthair > .5 ? p.x-.002 : p.x-.018;
     float z = v.shorthair > .5 ? p.z-.524 : p.z-.458;
     float2 bridge = float2(x,p.y-(v.shorthair>.5?.518:.493));

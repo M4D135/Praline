@@ -18,7 +18,7 @@ impl Wash {
         let gate =
             |a: f32, b: f32, c: f32, d: f32| smooth((t - a) / (b - a)) * smooth((d - t) / (d - c));
         let sit = gate(0., 0.166, 0.834, 1.);
-        let lean = gate(0.13, 0.31, 0.74, 0.88);
+        let lean = gate(0.106, 0.32, 0.688, 0.913);
         let paw = if v < 2 {
             gate(0.17, 0.3, 0.76, 0.856)
         } else {
@@ -64,7 +64,7 @@ impl Wash {
             if near { 16. + wide } else { 22. + 0.34 * wide },
             floor + 2.55,
         );
-        let base = rest.lerp(plant, self.sit);
+        let base = (rest + Vec2::Y * floor).lerp(plant, self.sit);
         if !near || self.paw == 0. {
             return (base, 0.48);
         }

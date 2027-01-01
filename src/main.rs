@@ -5,7 +5,9 @@ mod art;
 #[cfg(target_os = "macos")]
 mod ax;
 mod bench;
+mod bond;
 mod brain;
+mod depth;
 mod gesture;
 mod life;
 mod limbs;
@@ -19,6 +21,8 @@ mod platform;
 mod platform;
 mod surface;
 mod ui;
+#[cfg(target_os = "macos")]
+mod update;
 mod voice;
 use art::{Actor, Profile};
 use brain::{now, Cat};
@@ -152,7 +156,7 @@ fn settings() -> Settings {
             s.id = platform::coat().unwrap_or(s.id);
             s.windows = platform::pref("SansFenêtres") == 0;
             s.desktop = platform::desktop_enabled();
-            s.inside = platform::pref("ExplorerÉléments") != 0;
+            s.inside = false;
             s.size = platform::size();
             s.sound = platform::pref("Silence") == 0;
         }
@@ -234,7 +238,9 @@ fn pose(l: &mut Life, a: &mut Actor, dt: f32, pointer: [f32; 2]) -> (RgbaImage, 
     l.aim = l.aim_now();
     let warmth =
         0.36 + l.cat.trust * 0.47 + 0.38 * l.cat.needs.memory.traits[1] - 0.45 * l.cat.stimulation;
-    a.character(l.cfg.female, warmth);
+    a.character(l.cfg.female, warmth, l.cat.bond.condition as f32);
+    a.scale = s;
+    a.angle = l.depth.angle(clip, t);
     let mut cat = a.frame(clip, t, l.variant, dt, l.aim);
     l.contact(a.paw, a.sweep);
     if l.held {
@@ -244,7 +250,7 @@ fn pose(l: &mut Life, a: &mut Actor, dt: f32, pointer: [f32; 2]) -> (RgbaImage, 
     if l.dir < 0. {
         imageops::flip_horizontal_in_place(&mut cat)
     }
-    let mut out = RgbaImage::new(576, 432);
+    let mut out = cat;
     if !l.held && !matches!(l.active.clip, "jump" | "fall" | "bound") {
         // A soft body shadow plus short contact shadows at the projected pads.
         let resting = matches!(clip, "loaf" | "sleep" | "curl" | "settle" | "wriggle");
@@ -260,16 +266,18 @@ fn pose(l: &mut Life, a: &mut Actor, dt: f32, pointer: [f32; 2]) -> (RgbaImage, 
                 }
                 let alpha = density.min(116.) as u8;
                 if alpha > 0 {
-                    out.put_pixel(
-                        x,
-                        y,
-                        image::Rgba([alpha / 11, alpha / 12, alpha / 12, alpha]),
-                    );
+                    let px = out.get_pixel_mut(x, y);
+                    let keep = 255u16 - px[3] as u16;
+                    for (dst, src) in
+                        px.0.iter_mut()
+                            .zip([alpha / 11, alpha / 12, alpha / 12, alpha])
+                    {
+                        *dst = dst.saturating_add((keep * src as u16 / 255) as u8);
+                    }
                 }
             }
         }
     }
-    let mut front = None;
     if let Some((kind, x, y)) = l.food {
         if kind != "mint" && (l.x - x).abs() < 69. * s {
             let fill = if matches!(clip, "eat" | "drink") {
@@ -287,24 +295,35 @@ fn pose(l: &mut Life, a: &mut Actor, dt: f32, pointer: [f32; 2]) -> (RgbaImage, 
                     FilterType::Triangle,
                 )
             };
-            imageops::overlay(&mut out, &dish(false), left, top);
-            front = Some((dish(true), left, top));
+            // Only the dish rectangle intersects the cat. The resolved
+            // coat and the contact shadow are already premultiplied.
+            let rear = dish(false);
+            for (dx, dy, pixel) in rear.enumerate_pixels() {
+                let Some(dst) =
+                    out.get_pixel_mut_checked((left + dx as i64) as u32, (top + dy as i64) as u32)
+                else {
+                    continue;
+                };
+                let keep = 255u16 - dst[3] as u16;
+                for (v, b) in dst.0.iter_mut().zip(pixel.0) {
+                    *v = v.saturating_add((keep * b as u16 / 255) as u8);
+                }
+            }
+            imageops::overlay(&mut out, &dish(true), left, top);
         }
     }
-    // Metal's resolve is already premultiplied. Composite fur over the back half.
-    for (d, c) in out.pixels_mut().zip(cat.pixels()) {
-        if c[3] == 0 {
-            continue;
-        }
-        let keep = 255 - c[3] as u16;
-        for i in 0..4 {
-            d[i] = c[i].saturating_add((d[i] as u16 * keep / 255) as u8);
-        }
+    let mut y = l.y;
+    if clip == "jump" && l.depth.climb.is_some() {
+        // Hold the lower front pad against the rim while the pelvis swings up.
+        let contact = ((t - 0.31) / 0.23).clamp(0., 1.);
+        let pad = (a.pads[2][1].min(a.pads[3][1]) - 1.5).max(0.);
+        let offset = (l.active.edge.y + pad * s - l.y) * contact * contact * (3. - 2. * contact);
+        y += offset;
     }
-    if let Some((img, x, y)) = front {
-        imageops::overlay(&mut out, &img, x, y)
+    let r = Rect::new(l.x - 96. * s, y - 132. * s, 192. * s, 144. * s);
+    if !l.held && l.food.is_none() && l.cfg.windows {
+        l.depth.cover(&mut out, r);
     }
-    let r = Rect::new(l.x - 96. * s, l.y - 132. * s, 192. * s, 144. * s);
     (out, r)
 }
 fn preview(root: &Path, library: &Path, cats: &[Profile]) -> Result<(), String> {
@@ -357,6 +376,7 @@ fn preview(root: &Path, library: &Path, cats: &[Profile]) -> Result<(), String> 
                 cats.iter().position(|c| c.id == p.id).unwrap(),
                 &mut actor,
                 l.cfg.female,
+                l.cat.bond.condition as f32,
             );
         }
         println!("{} · {} rendus", p.id, clips.len());
@@ -387,7 +407,7 @@ fn preview(root: &Path, library: &Path, cats: &[Profile]) -> Result<(), String> 
     assert!(matches!(ui.hit(182., 191.), Some(Cmd::Select(_, false))));
     assert!(matches!(ui.hit(289., 191.), Some(Cmd::Select(_, true))));
     assert!(matches!(ui.hit(380., 442.), Some(Cmd::Feed("mint"))));
-    for i in 0..10 {
+    for i in 0..11 {
         ui.tab = i;
         ui.draw(&l, cats, -1)
             .save(format!("work/ax-fix/ui{i}.png"))
@@ -398,11 +418,33 @@ fn preview(root: &Path, library: &Path, cats: &[Profile]) -> Result<(), String> 
 fn run() -> Result<(), String> {
     let (root, library) = paths();
     let cats = art::catalog(&root)?;
+    #[cfg(target_os = "macos")]
+    if std::env::args().any(|a| a == "--check-engine") {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let lib = exe
+            .ancestors()
+            .nth(4)
+            .ok_or("Paquet invalide")?
+            .join("libpraline_ferro.dylib");
+        let mut a = Actor::load(&root, &lib, &cats[0])?;
+        let frame = a.frame("idle", 0.5, 0, 1., [36., 57.]);
+        return if frame.pixels().filter(|p| p[3] > 160).count() > 5000 {
+            Ok(())
+        } else {
+            Err("Rendu vide".into())
+        };
+    }
     if std::env::args().any(|a| a == "--catnip-reel") {
         return bench::catnip_reel(&root, &library, &cats);
     }
     if std::env::args().any(|a| a == "--reel") {
         return bench::reel(&root, &library, &cats);
+    }
+    if let Some(dir) = std::env::args().skip_while(|a| a != "--positions").nth(1) {
+        for p in cats.iter().take(2) {
+            bench::inspect(&root, &library, p, Path::new(&dir))?;
+        }
+        return Ok(());
     }
     if let Some(dir) = std::env::args().skip_while(|a| a != "--gestures").nth(1) {
         for p in cats.iter().take(2) {
@@ -430,12 +472,15 @@ fn run() -> Result<(), String> {
         println!(
             "{} expériences · {} neurones",
             count,
-            c.needs.memory.context.len()
+            c.needs.memory.context.len() + c.bond.state.len()
         );
         return Ok(());
     }
     let mut host = platform::Host::new();
     let mut cfg = settings();
+    if std::env::args().any(|a| a == "--outside") {
+        cfg.inside = false;
+    }
     let mut index = cats.iter().position(|p| p.id == cfg.id).unwrap_or(0);
     cfg.id = cats[index].id.clone();
     let mut a = Actor::load(&root, &library, &cats[index])?;
@@ -443,13 +488,18 @@ fn run() -> Result<(), String> {
     let voices = voice::prepare(&root, &home());
     let mut ui = ui::Ui::new(&root, &cats);
     ui.bowls = bowls(&root, &a);
-    ui.portrait(index, &mut a, l.cfg.female);
+    ui.portrait(index, &mut a, l.cfg.female, l.cat.bond.condition as f32);
     let mut show_brain = std::env::args().any(|a| a == "--show-brain");
     if show_brain {
         ui.tab = 1;
     }
     if std::env::args().any(|a| a == "--show-wants") {
         ui.tab = 7;
+        show_brain = true;
+    }
+    #[cfg(target_os = "macos")]
+    if std::env::args().any(|a| a == "--show-settings") {
+        ui.tab = 3;
         show_brain = true;
     }
     let mut menu = None;
@@ -463,6 +513,11 @@ fn run() -> Result<(), String> {
     let mut prior = None;
     #[cfg(target_os = "macos")]
     let mut sensor = motion::Motion::default();
+    #[cfg(target_os = "macos")]
+    if l.cfg.auto_check && report.is_none() && !std::env::args().any(|a| a == "--studio") {
+        ui.updates.start();
+    }
+    let mut wall_clock = now();
     let mut next_scan = 0.;
     let mut suspended = false;
     let mut next_ui = 0.;
@@ -483,6 +538,19 @@ fn run() -> Result<(), String> {
         let dt = (t - previous).clamp(0.001, 0.055);
         previous = t;
         let done = platform::pool(|| -> Result<bool, String> {
+            #[cfg(target_os = "macos")]
+            if let Some(stage) = ui.updates.poll() {
+                persist(&mut l);
+                if l.save_error {
+                    ui.updates
+                        .fail("Sauvegarde impossible. Installation annulée.")
+                } else {
+                    match stage.install() {
+                        Ok(()) => return Ok(true),
+                        Err(msg) => ui.updates.fail(msg),
+                    }
+                }
+            }
             let (x, y, buttons, toggle) = host.pump();
             let toggle = toggle || std::mem::take(&mut show_brain);
             let down = buttons & !old;
@@ -515,10 +583,19 @@ fn run() -> Result<(), String> {
                 return Ok(false);
             }
             if suspended {
+                wall_clock = now();
+                if !l.pause && report.is_none() {
+                    l.cat.absent((wall_clock - l.cat.date).max(0.));
+                }
                 next_ui = 0.;
                 suspended = false;
             }
             if t >= next_scan {
+                let current = now();
+                if current - wall_clock > 60. && !l.pause && current - l.cat.date > 60. {
+                    l.cat.absent(current - wall_clock);
+                }
+                wall_clock = current;
                 let edges = host.scan(
                     l.cfg.size,
                     l.cfg.windows,
@@ -527,8 +604,9 @@ fn run() -> Result<(), String> {
                     #[cfg(target_os = "macos")]
                     l.active.edge,
                 );
+                l.depth.refresh(&host.windows);
                 l.scan(host.area, edges);
-                next_scan = t + 0.53;
+                next_scan = t + if l.depth.climb.is_some() { 0.16 } else { 0.53 };
             }
             if toggle {
                 drag = None;
@@ -574,6 +652,8 @@ fn run() -> Result<(), String> {
                                 ui.emotion = None;
                                 ui.history(0)
                             }
+                            #[cfg(target_os = "macos")]
+                            Cmd::Update => ui.updates.start(),
                             Cmd::History(i) => ui.history(i),
                             Cmd::Preference(i) => ui.preference = Some(i),
                             Cmd::Emotion(i) => {
@@ -629,7 +709,7 @@ fn run() -> Result<(), String> {
                                 next.dir = l.dir;
                                 next.scan(host.area, l.edges.clone());
                                 l = next;
-                                ui.portrait(i, &mut a, l.cfg.female);
+                                ui.portrait(i, &mut a, l.cfg.female, l.cat.bond.condition as f32);
                                 l.sound = Some("Miaou");
                                 pet = false;
                                 host.hide(1);
@@ -654,6 +734,7 @@ fn run() -> Result<(), String> {
                                 host.hide(1);
                             }
                             Cmd::Toggle(k) => match k {
+                                5 => l.cfg.auto_check ^= true,
                                 0 => l.cfg.desktop ^= true,
                                 1 => l.cfg.windows ^= true,
                                 2 => {
@@ -687,7 +768,13 @@ fn run() -> Result<(), String> {
                 }
                 if menu.is_some() && t >= next_ui {
                     host.paint(2, r, ui.draw(&l, &cats, host.count), true);
-                    next_ui = t + 0.16;
+                    next_ui = t + if matches!(ui.tab, 1 | 9) {
+                        0.16
+                    } else if ui.tab == 3 {
+                        0.65
+                    } else {
+                        0.38
+                    };
                 } else if menu.is_some() && previous_panel != r {
                     host.paint(2, r, ui.image(), true);
                 }
@@ -835,10 +922,12 @@ fn run() -> Result<(), String> {
             0.6
         } else if l.pause {
             0.045
+        } else if pet || l.held || l.over_cat || l.cfg.toy != 0 {
+            1. / 60.
         } else if matches!(l.active.clip, "sleep" | "loaf") {
-            0.05
+            1. / 12.
         } else if l.active.clip == "idle" {
-            0.033
+            1. / 24.
         } else {
             1. / 60.
         };
@@ -851,7 +940,9 @@ fn run() -> Result<(), String> {
 fn main() {
     if let Err(e) = platform::pool(run) {
         eprintln!("Praline · {e}");
-        platform::alert(&e);
+        if !std::env::args().any(|a| a == "--check-engine") {
+            platform::alert(&e);
+        }
         std::process::exit(1)
     }
 }

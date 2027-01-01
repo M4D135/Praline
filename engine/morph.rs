@@ -1,0 +1,108 @@
+// Build three blend shapes in the bind pose, once per loaded cat. Coordinates
+// are x across the chest, y above the pads, z towards the nose. The identity
+// of each vertex, the UVs and the independent breed offsets stay intact.
+fn ramp(lo: f32, hi: f32, x: f32) -> f32 {
+    let v = ((x - lo) / (hi - lo)).clamp(0., 1.);
+    v * v * (3. - 2. * v)
+}
+fn band(x: f32, a: f32, b: f32, c: f32, d: f32) -> f32 {
+    ramp(a, b, x) * (1. - ramp(c, d, x))
+}
+fn sculpt(p: [f32; 3], short: bool) -> [[f32; 3]; 3] {
+    let [x, y, z] = p;
+    let side = (x / 0.029).clamp(-1., 1.);
+    let head = ramp(0.375, 0.489, y) * ramp(0.206, 0.351, z);
+    let front = ramp(0.197, 0.294, z);
+    let limb = front * (1. - ramp(if short { 0.211 } else { 0.158 }, 0.292, y));
+    let toes = 1. - ramp(0.028, 0.066, y);
+    let shaft = limb * (1. - toes);
+    let elbow = band(y, 0.075, 0.213, 0.234, 0.339);
+    let axis = if short { 0.366 } else { 0.324 } - 0.014 * elbow;
+    let center = side * (0.061 + 0.006 * elbow);
+    let mut q = p;
+    // A soft transition from the scapula into the sternum. Preserve the
+    // negative space between the legs without splitting the medial seam.
+    let bib = front * band(y, 0.156, 0.293, 0.351, 0.46) * (1. - head);
+    let neck = front * band(y, 0.251, 0.348, 0.399, 0.488);
+    q[2] -= ramp(0.235, 0.515, z) * (if short { 0.096 } else { 0.058 }) * bib;
+    q[0] *= 1. - 0.122 * bib - 0.048 * neck;
+    q[1] += 0.014 * bib * (1. - ramp(0.298, 0.393, y));
+    q[1] -= 0.012 * band(z, 0.088, 0.255, 0.297, 0.458) * ramp(0.299, 0.437, y) * (1. - head);
+    q[0] += 0.012 * limb * side - (x - center) * (0.26 * shaft + 0.045 * limb);
+    q[2] -= (z - axis) * shaft * (0.29 + 0.045 * elbow);
+    q[2] -= 0.012 * limb * elbow;
+    // Pads broaden at the toes. Keep the sole fixed instead of inflating
+    // the whole carpus with it.
+    q[0] += (x - center) * limb * toes * 0.093;
+    q[1] += 0.008 * limb * toes * ramp(0.003, 0.021, y);
+    let tuck = band(z, -0.076, 0.045, 0.086, 0.225);
+    let trunk = band(y, 0.09, 0.205, 0.375, 0.479) * band(z, -0.23, -0.12, 0.22, 0.367);
+    q[1] += 0.014 * tuck * (1. - ramp(0.17, 0.323, y));
+    q[0] *= 1. - 0.085 * tuck;
+
+    let cheeks = head * band(y, 0.382, 0.472, 0.543, 0.617);
+    let temple = head * (1. - ramp(0.537, 0.65, y));
+    let skull = if short { 0.002 } else { 0.018 };
+    let muzzle = ramp(0.44, 0.54, z + if short { 0. } else { 0.065 });
+    let chin = cheeks * (1. - ramp(0.438, 0.54, y)) * (1. - muzzle);
+    let loin = band(z, -0.14, 0.023, 0.116, 0.285);
+    let under = loin * band(y, 0.062, 0.145, 0.204, 0.363);
+    let back = band(z, -0.204, -0.105, 0.18, 0.35) * ramp(0.309, 0.456, y);
+    let hip = band(z, -0.22, -0.123, -0.038, 0.096) * band(y, 0.093, 0.236, 0.346, 0.461);
+    let hind = (1. - ramp(-0.035, 0.084, z)) * (1. - ramp(0.146, 0.266, y));
+    let hock = (if short { -0.084 } else { -0.102 }) + 0.047 * toes;
+    let rear_x = side * (if short { 0.065 } else { 0.083 });
+    let separation = 0.009 * limb * side + 0.01 * hind * side;
+    let wheel = (q[0] - side * 0.074) * limb + (q[0] - rear_x) * hind;
+    let legs = (q[2] - axis - 0.022 * toes) * limb + (q[2] - hock) * hind;
+    let face = (q[0] - skull) * (0.105 * temple + 0.134 * cheeks) * (1. - 0.72 * muzzle);
+    let jaw = 0.018 * chin + 0.009 * cheeks * (1. - muzzle);
+    let ruff = bib * 0.14 + neck * 0.11;
+    let ribs = band(z, 0.042, 0.12, 0.212, 0.294)
+        * band(y, 0.193, 0.249, 0.331, 0.418)
+        * ramp(0.038, 0.082, x.abs());
+    let ridge =
+        ribs * (143. * (z - 0.34 * y + 0.65 * (y - 0.315).powi(2)) + 2. * (z * 12.).sin()).cos();
+    let spine = back * (1. - ramp(0.006, 0.054, x.abs()));
+    let thin = [
+        -q[0] * (trunk * (0.19 + 0.21 * loin) + ruff * 0.57 + 0.054 * hip)
+            - 0.58 * face
+            - 0.23 * wheel
+            + side * 0.007 * ridge,
+        0.045 * under + jaw / 3. - 0.021 * back
+            + 0.018 * spine
+            + 0.012 * trunk * (1. - ramp(0.21, 0.336, y)),
+        -0.21 * legs - 0.01 * bib - 0.009 * hip,
+    ];
+    let heavy = [
+        q[0] * (trunk * (0.30 + 0.30 * loin) + ruff + 0.158 * hip)
+            + face
+            + 0.34 * wheel
+            + separation,
+        -0.089 * under - 0.019 * trunk * (1. - ramp(0.206, 0.319, y)) - jaw
+            + 0.029 * back
+            + 0.007 * temple
+            - 0.011 * bib,
+        0.22 * legs + 0.026 * bib - 0.02 * hip - 0.012 * cheeks * (1. - muzzle),
+    ];
+    [std::array::from_fn(|k| q[k] - p[k]), thin, heavy]
+}
+
+pub fn bake(vertices: &[u8], source: &[u8], short: bool) -> Vec<u8> {
+    let mut data = Vec::with_capacity(vertices.len() / 52 * 18);
+    for (v, offset) in vertices.chunks_exact(52).zip(source.chunks_exact(6)) {
+        let p: [f32; 3] =
+            std::array::from_fn(|k| f32::from_le_bytes(v[k * 4..k * 4 + 4].try_into().unwrap()));
+        let custom: [f32; 3] = std::array::from_fn(|k| {
+            i16::from_le_bytes([offset[k * 2], offset[k * 2 + 1]]) as f32 / 32767.
+        });
+        let [mut rest, thin, heavy] = sculpt(std::array::from_fn(|k| p[k] + custom[k]), short);
+        for j in 0..3 {
+            rest[j] += custom[j];
+        }
+        for delta in [rest, thin, heavy].into_iter().flatten() {
+            data.extend_from_slice(&((delta * 32767.).round() as i16).to_le_bytes());
+        }
+    }
+    data
+}
