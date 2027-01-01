@@ -577,7 +577,7 @@ fn repeated_strokes() {
                 f32::from_le_bytes(bytes[at + 4 * k..][..4].try_into().unwrap())
             })
         };
-        let idle = pose(0);
+
         let samples =
             [0.25, 0.46, 0.74].map(|t| (t, pose((t * (len - 1) as f32).round() as usize)));
         let mut paths = std::collections::HashSet::new();
@@ -591,7 +591,7 @@ fn repeated_strokes() {
                 let mut m = *source;
                 let aim = [36., 57.];
                 limbs::expression(&mut m, "nuzzle", *t, variant, aim, accent);
-                limbs::solve(&mut m, &idle, short, "nuzzle", *t, variant, (aim, accent));
+                limbs::gait::place(&mut m, short, "nuzzle", *t, 0., accent);
                 let (sn, cs) = m[912].sin_cos();
                 let (st, ct) = m[913].sin_cos();
                 let up = Vec3::new(cs * st, ct, -sn * st);
@@ -601,19 +601,11 @@ fn repeated_strokes() {
                 assert!(muzzle.is_finite());
                 path[2 * i] = (112. * muzzle.dot(right)).round() as i16;
                 path[2 * i + 1] = (112. * muzzle.dot(up)).round() as i16;
-                let (near, far) = if short {
-                    (
-                        point(26, Vec3::new(-0.057, 0.026, 0.405)),
-                        point(20, Vec3::new(0.064, 0.025, 0.394)),
-                    )
-                } else {
-                    (
-                        point(27, Vec3::new(-0.065, 0.019, 0.376)),
-                        point(21, Vec3::new(0.057, 0.017, 0.352)),
-                    )
-                };
+                let pads = limbs::gait::pads(short);
+                let [far, near] = [pads[2], pads[3]].map(|(i, p)| point(i, p));
                 assert!(near.is_finite() && far.is_finite());
-                let lift = (near.dot(up) * 112. - 2.8).min(far.dot(up) * 112. - 3.5);
+                let lift = ((near.dot(up) - m[920]) * 112. - 0.99)
+                    .min((far.dot(up) - m[920]) * 112. - 1.77);
                 worst = worst.max(lift);
             }
             paths.insert(path);
@@ -837,4 +829,269 @@ fn embrace() {
     }
     std::fs::create_dir_all("work/poses").unwrap();
     sheet.save("work/poses/Calin.png").unwrap();
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+#[ignore = "Inspection image par image des appuis et des profils"]
+fn gait_sheet() {
+    use image::{imageops, Rgba, RgbaImage};
+    let lib = Path::new(".build/target/release/libpraline_ferro.dylib");
+    let cats = profiles();
+    let dir = Path::new("work/all");
+    std::fs::create_dir_all(dir).unwrap();
+    let mut sheet = RgbaImage::from_pixel(5 * 296, 6 * 156, Rgba([232, 236, 237, 255]));
+    for (row, id) in ["BEN", "Roux", "Maine", "SIA", "PER", "BSH"]
+        .iter()
+        .enumerate()
+    {
+        let p = cats.iter().find(|p| p.id == *id).unwrap();
+        let mut a = Actor::load(Path::new(ROOT), lib, p).unwrap();
+        a.character(row < 2 || row == 4, 0.6, 0.);
+        for (i, (c, t)) in [
+            ("idle", 0.4),
+            ("turn", 0.32),
+            ("look", 0.55),
+            ("groom", 0.19),
+            ("walk", 0.45),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let im = a.frame(c, t, 0, 1., [48., 55.]);
+            if row < 3 {
+                im.save(dir.join(format!("{id}-{c}.png"))).unwrap();
+            }
+            let thumb = imageops::resize(&im, 296, 222, imageops::FilterType::Triangle);
+            imageops::overlay(
+                &mut sheet,
+                &thumb,
+                (i * 296) as i64,
+                (row * 156) as i64 - 56,
+            );
+        }
+        if row > 2 {
+            continue;
+        }
+        let mut cycles = RgbaImage::from_pixel(5 * 296, 6 * 156, Rgba([234, 236, 237, 255]));
+        for (j, c) in ["walk", "stalk", "run"].into_iter().enumerate() {
+            a.stride = 0.;
+            for k in 0..=50 {
+                let t = k as f32 / 50.;
+                let im = a.frame(c, t, 0, if k == 0 { 1. } else { 0.012 }, [44., 40.]);
+
+                if k % 5 == 0 && k < 50 {
+                    let thumb = imageops::resize(&im, 296, 222, imageops::FilterType::Triangle);
+                    imageops::overlay(
+                        &mut cycles,
+                        &thumb,
+                        (k / 5 % 5 * 296) as i64,
+                        ((j * 2 + k / 25) * 156) as i64 - 56,
+                    );
+                }
+            }
+        }
+        cycles.save(dir.join(format!("{id}.png"))).unwrap();
+    }
+    sheet.save(dir.join("Posture.png")).unwrap();
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+#[ignore = "Contrôle des 4 appuis projetés sur tous les profils FERRO"]
+fn gait_contacts() {
+    let lib = Path::new(".build/target/release/libpraline_ferro.dylib");
+    let list = profiles();
+    let mut worst = 0f32;
+    let mut gap = 0f32;
+    let mut checks = 0;
+    let mut clipped = 0;
+    for (n, p) in list.iter().enumerate() {
+        let mut a = Actor::load(Path::new(ROOT), lib, p).unwrap();
+        a.scale = [1., 1.6, 2.25][n % 3];
+        for (c, clip) in ["walk", "stalk", "run", "sprint"].into_iter().enumerate() {
+            a.character((n + c) % 2 == 0, 0.64, [-1., 0., 1.][(n + c) % 3]);
+            let stride = crate::limbs::gait::stride(71. + (n * 19 % 171) as f32, clip).1;
+            a.stride = stride;
+            let mut last = [None; 4];
+            for k in 0..=24 {
+                let t = k as f32 / 24.;
+                let im = a.frame(clip, t, 0, if k == 0 { 1. } else { 0.03 }, [46., 41.]);
+                assert!(im.pixels().any(|p| p[3] > 160));
+                if (0..432).any(|y| im.get_pixel(0, y)[3] > 110 || im.get_pixel(575, y)[3] > 110) {
+                    if k == 0 {
+                        eprintln!("Bord {} {clip}", p.id);
+                    }
+                    clipped += 1;
+                }
+                let mut lowest = f32::INFINITY;
+                for (i, [x, y]) in a.pads.into_iter().enumerate() {
+                    let touch = if c < 2 {
+                        [0.520, 0.020, 0.715, 0.215]
+                    } else {
+                        [0.42, 0.566, 0.056, 0.87]
+                    };
+                    let u = (t - touch[i]).rem_euclid(1.);
+                    let duty = if c >= 2 {
+                        if i < 2 {
+                            0.249
+                        } else {
+                            0.236
+                        }
+                    } else if c == 1 {
+                        0.695
+                    } else if i < 2 {
+                        0.61
+                    } else {
+                        0.635
+                    };
+                    if u > duty {
+                        last[i] = None;
+                        continue;
+                    }
+                    let world = x + t * stride;
+                    let shift = (world - *last[i].get_or_insert(world)).abs();
+                    assert!(
+                        shift < 0.7,
+                        "{} {clip} phase {t} pad {i} slip {shift}",
+                        p.id
+                    );
+                    lowest = lowest.min(y.abs());
+                    worst = worst.max(shift);
+                    checks += 1;
+                }
+                if c >= 2 && lowest.is_infinite() {
+                    continue;
+                }
+                gap = gap.max(lowest);
+                assert!(lowest < 2.6, "{} {clip} phase {t} ground {lowest}", p.id);
+            }
+        }
+    }
+    assert_eq!(clipped, 0);
+    eprintln!(
+        "{} profils · {} appuis · dérive maximale {:.3} pt · écart maximal au sol {:.3} pt",
+        list.len(),
+        checks,
+        worst,
+        gap
+    );
+}
+
+// Film the actual pose and contact code against fixed floor markers. A pipe
+// is optional, so this remains a transition test on machines without FFmpeg.
+#[test]
+#[cfg(target_os = "macos")]
+#[ignore = "Enchaînements au sol à 60 Hz"]
+fn gait_reel() {
+    use image::{Rgba, RgbaImage};
+    use std::io::Write;
+    let lib = Path::new(".build/target/release/libpraline_ferro.dylib");
+    let list = profiles();
+    let mut pipe = std::env::var_os("PRALINE_REEL_PIPE")
+        .map(|path| std::fs::OpenOptions::new().write(true).open(path).unwrap());
+    let background = RgbaImage::from_fn(1152, 540, |x, y| {
+        let k = ((x as f32 - 708.) / 1024.).powi(2) + ((y as f32 - 271.) / 670.).powi(2);
+        if y >= 468 {
+            if x % 72 <= 1 && y < 481 {
+                Rgba([172, 187, 190, 255])
+            } else {
+                Rgba([86, 111, 125, 255])
+            }
+        } else {
+            Rgba([
+                (250. - k * 74.) as u8,
+                (245. - k * 45.) as u8,
+                (232. - k * 19.) as u8,
+                255,
+            ])
+        }
+    });
+    for (n, id) in ["Roux", "BEN", "Maine"].into_iter().enumerate() {
+        fastrand::seed(513 + n as u64);
+        let p = list.iter().find(|p| p.id == id).unwrap();
+        let mut a = Actor::load(Path::new(ROOT), lib, p).unwrap();
+        let mut l = start(cat(p, 65), 1.);
+        l.cfg.female = n == 1;
+        l.x = 92.;
+        l.cat.trust = 0.87;
+        l.cat.affect.levels[1] = 0.84;
+        l.cat.affect.levels[0] = 0.35;
+        l.wait("idle", 0.48);
+        l.walk(234., "walk");
+        l.wait("nuzzle", 1.33);
+        l.wait("idle", 0.84);
+        l.wait("focus", 0.53);
+        l.push("stalk", 1.43, 294., l.floor);
+        l.push("catch", 0.96, 294., l.floor);
+        l.wait("look", 0.79);
+        l.wait("turn", 0.59);
+        if n == 1 {
+            l.push("run", 1.17, 123., l.floor);
+        } else {
+            l.push("walk", 1.92, 123., l.floor);
+        }
+        l.wait("idle", 1.18);
+        l.next();
+        let mut last = "";
+        for _ in 0..880 {
+            let clip = l.active.clip;
+            if last != clip {
+                last = clip;
+                if clip == "nuzzle" {
+                    l.last_pet = l.tick;
+                    l.pleasure = 1.3;
+                    l.variant = n;
+                }
+                if clip == "stalk" || clip == "catch" {
+                    l.variant = 3;
+                }
+                if clip == "idle" && l.dir < 0. {
+                    l.cat.stimulation = 0.88;
+                }
+            }
+            let t = l.phase;
+            let target = matches!(clip, "focus" | "stalk" | "catch");
+            l.aim = if target {
+                [341. - l.x, 12. + 5. * (t * 4.).sin()]
+            } else {
+                [37., 55.]
+            };
+            let (img, r) = crate::pose(&mut l, &mut a, 1. / 60., [0.; 2]);
+            assert!(a.pads.iter().flatten().all(|v| v.is_finite()));
+            assert!(img.pixels().any(|p| p[3] > 160));
+            if let Some(pipe) = pipe.as_mut() {
+                let mut canvas = background.clone();
+                let left = (r.x * 3.).round() as i32;
+                for (x, y, p) in img.enumerate_pixels().filter(|(_, _, p)| p[3] > 0) {
+                    if let Some(dst) =
+                        canvas.get_pixel_mut_checked((left + x as i32) as u32, y + 72)
+                    {
+                        for j in 0..3 {
+                            dst[j] = p[j]
+                                .saturating_add(((255 - p[3] as u16) * dst[j] as u16 / 255) as u8);
+                        }
+                    }
+                }
+                if target && (clip != "catch" || t < 0.58) {
+                    let cy = (467. - 3. * l.aim[1]) as i32;
+                    for x in 1011i32..1036 {
+                        for y in cy - 12..=cy + 12 {
+                            let d = (x - 1023).pow(2) + (y - cy).pow(2);
+                            if d < 33 {
+                                canvas.put_pixel(x as u32, y as u32, Rgba([245, 35, 63, 255]));
+                            }
+                        }
+                    }
+                }
+                pipe.write_all(canvas.as_raw()).unwrap();
+            }
+            if l.queue.is_empty() && l.phase > 0.97 {
+                break;
+            }
+            l.update(1. / 60.);
+        }
+        assert_eq!(l.dir, -1.);
+        assert!((l.x - 123.).abs() < 0.1);
+    }
 }

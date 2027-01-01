@@ -61,7 +61,7 @@ impl Wash {
     pub fn foot(&self, near: bool, rest: Vec2, s: Vec2, floor: f32) -> (Vec2, f32) {
         let wide = if self.mode >= 3 { 3. } else { 0. };
         let plant = Vec2::new(
-            if near { 16. + wide } else { 22. + 0.34 * wide },
+            if near { 10. + wide } else { 16. + 0.34 * wide },
             floor + 2.55,
         );
         let base = (rest + Vec2::Y * floor).lerp(plant, self.sit);

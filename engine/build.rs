@@ -59,8 +59,8 @@ Out mainVS(uint i:SV_VertexID){
             ("powr(", "pow("),
             ("float3(.01)", "0.01.xxx"),
             (
-                "tex.sample(samp,v.uv,level(1.65))",
-                "tex.SampleLevel(samp,v.uv,1.65)",
+                "tex.sample(samp,v.uv,level(mip))",
+                "tex.SampleLevel(samp,v.uv,mip)",
             ),
             ("fract(", "frac("),
             ("float3(v.n)", "v.n"),

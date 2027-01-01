@@ -29,7 +29,9 @@ vertex Out skinMesh(uint i [[vertex_id]], const device Vertex* mesh [[buffer(0)]
 
     float ear = (cam.z<0 ? smoothstep(.593,.68,bind.y) : smoothstep(.562,.648,bind.y))*mask;
     float listen = smoothstep(.989,1.,sin(time*1.17+.84*sin(time*.73)+sign(bind.x)*1.63));
-    bind.z -= ear*.017*listen*(1.-expression.x);
+    float swivel = (listen*.019 + expression.w*.012*(.5+.5*sin(time*6.4+sign(bind.x)*1.5)))*(1.-expression.x);
+    bind.z -= ear*swivel;
+    bind.x += ear*sign(bind.x)*.46*swivel;
     bind.x += ear*sign(bind.x)*.009*listen;
     bind.z -= ear*expression.x*.052;
     bind.y -= ear*expression.x*.046;
@@ -180,7 +182,11 @@ fragment float4 fur(Out v [[stage_in]], texture2d<float> tex [[texture(0)]], con
     if(v.fibre>8.5) return float4(.94,.50,.485,1.);
     if (v.fibre>6.5) return float4(.89,.84,.69,1.);
     if (v.fibre>4.) return float4(.82,.77,.64,1.);
-    float3 base = tex.sample(samp,v.uv,level(1.65)).rgb;
+    // Preserve the guard-hair roots and fine markings on the face. The
+    // level is constant on a material region so it cannot pump with motion.
+    float detail = smoothstep(.384,.514,v.rest.y)*smoothstep(.285,.42,v.rest.z);
+    float mip = 1.31-.53*detail;
+    float3 base = tex.sample(samp,v.uv,level(mip)).rgb;
     float3 n = normalize(v.n);
     // Curved ridges alter both the silhouette and the light response on
     // lean flanks. Keep the effect under the longer guard hairs.
@@ -195,8 +201,8 @@ fragment float4 fur(Out v [[stage_in]], texture2d<float> tex [[texture(0)]], con
     }
     float3 sun = normalize(float3(-0.55,0.84,0.63));
     float key = saturate((dot(n,sun)+.32)/1.32);
-    float ambient = .635 + .113*n.y;
-    float light = ambient + .347*key + v.fibre;
+    float ambient = .60 + .142*n.y;
+    float light = ambient + .411*key + v.fibre;
     float lower = 1.-smoothstep(.012,.065,v.rest.y);
     light *= 1.-.17*lower;
     float throat = exp(-dot((v.rest-float3(0,.388,.396))*float3(9.,19.,14.),(v.rest-float3(0,.388,.396))*float3(9.,19.,14.)));
@@ -215,6 +221,11 @@ fragment float4 fur(Out v [[stage_in]], texture2d<float> tex [[texture(0)]], con
     float sheen = pow(saturate(1.-strand*strand),12.)*saturate(dot(n,sun)+.12);
     color += float3(1.,.86,.68)*sheen*.082;
     float3 p = v.rest;
+    // Material-space variation follows the follicle direction and never
+    // follows the camera. Two scales, for clumps and short fine fibres.
+    float grain = p.y*983. - p.z*602.+p.x*218.+sin(49.*p.z+33.*p.y)*8.;
+    float fine = sin(grain+1.6*sin(87.*p.z))*sin(.91*grain+87.*p.z+63.*p.x);
+    float velour = .029*fine+.014*sin(1.47*grain+sin(418.*p.z));
     int pattern = int(style[0].w);
     if (pattern>0) {
         float3 pigment = style[0].rgb;
@@ -243,7 +254,22 @@ fragment float4 fur(Out v [[stage_in]], texture2d<float> tex [[texture(0)]], con
         case 11: newCoat *= .28+.8*smoothstep(-.74,-.35,sin(p.z*86.+2.*sin(p.y*23.)+sin(p.z*57.))); break;
         case 12: newCoat = mix(pigment,float3(.17,.145,.14),smoothstep(-.08,.08,sin(p.z*18.+cos(p.y*35.))*sin(p.y*19.))); break;
         case 13: newCoat = mix(pigment,ivory,.40*tab+.24*belly); break;
-        case 14: newCoat *= mix(.55+.64*tab,1.-.86*spots+.40*smoothstep(.68,.96,speck),body); break;
+        case 14: {
+            // Irregular open rosettes instead of a repeating grid of dashes.
+            float2 uv = float2(12.4*p.z-3.1*p.y,16.3*p.y+2.6*p.z);
+            uv += .093*float2(sin(99.*p.y+grain*.015),sin(75.*p.z+2.4*sin(23.*p.y)));
+            float2 tile = floor(uv);
+            float2 f = fract(uv)-.5;
+            float seed = fract(sin(dot(tile,float2(34.56,19.41)))*931.34);
+            f.x += .19*(seed-.5)+.57*f.y*(seed-.45);
+            f.y += .074*cos(8.*seed);
+            float radius=length(f*float2(.97,1.14))+.032*sin(15.*f.x+7.*seed)+.021*fine;
+            float patch=1.-smoothstep(.28,.39,radius);
+            float core=1.-smoothstep(.115,.23,radius+.078*sin(14.*f.x+13.*seed));
+            float rosette=1.-.75*patch+.39*core;
+            newCoat *= mix(.52+.70*tab,rosette*(.84+.24*tab),body);
+            break;
+        }
         case 15: newCoat *= .61+.6*tab+.13*speck; break;
         default: break;
         }
@@ -257,6 +283,14 @@ fragment float4 fur(Out v [[stage_in]], texture2d<float> tex [[texture(0)]], con
         float features = face*smoothstep(.50,.70,luma)*.18;
         color = mix(dyed, color, features);
     }
+    if(pattern!=10) color *= 1.+velour;
+    // A soft contact shadow under the jaw and on the inside of the
+    // opposite limbs gives depth to the chest as the shoulders roll.
+    float nearSide = dot(float3(p.x,0.,0.),v.eye);
+    float legs = 1.-smoothstep(.14,.29,p.y);
+    float shade = (1.-smoothstep(-.075,.046,nearSide))*legs;
+    float socket = smoothstep(.167,.257,p.z)*(1.-smoothstep(.282,.42,p.z))*smoothstep(.097,.205,p.y)*(1.-smoothstep(.211,.36,p.y));
+    color *= 1.-.26*shade-.126*socket;
     // Cool diffuse skylight opposite a warm, backlit edge. Compress the
     // brightest coat highlights to keep individual white hairs visible.
     float back = max(0.,dot(n,normalize(float3(.65,.29,-.65))));
@@ -292,13 +326,15 @@ fragment float4 fur(Out v [[stage_in]], texture2d<float> tex [[texture(0)]], con
         float d = length(eye*float2(65.,88.));
         float shut = expression.z;
         float2 iris = float2(eye.x,eye.y+shut*.004);
-        float3 amber = mix(float3(.29,.23,.096),float3(.88,.79,.34),saturate(.58-iris.y*70.));
+        float3 amber = mix(float3(.19,.16,.061),float3(.75,.72,.32),saturate(.58-iris.y*70.));
         if (pattern>0) amber = style[1].rgb*saturate(.74-iris.y*48.);
         float spokes=sin(36.*atan2(iris.y,iris.x)+2.4*sin(750.*length(iris)));
         amber *= (1.0+.064*spokes)*(1.-.34*smoothstep(.007,.015,length(iris)));
-        float pupil = length(iris*float2(212.-116.*expression.w,92.));
+        float pupil = length(iris*float2(168.-73.*expression.w,92.));
         amber = mix(float3(.055,.041,.024),amber,smoothstep(.73,.97,pupil));
-        amber += .87*(1.-smoothstep(.001,.0035,length(iris-float2(-sign(x)*.004,.003))));
+        amber += .76*(1.-smoothstep(.001,.0035,length(iris-float2(-sign(x)*.004,.003))));
+        float sky = smoothstep(.0008,.0056,iris.y)*(1.-smoothstep(.009,.013,length(iris)));
+        amber += float3(.112,.147,.175)*sky;
         amber += float3(.15,.21,.23)*(1.-smoothstep(.0012,.0038,length(iris-float2(sign(x)*.005,-.003))));
         float lid = length(iris*float2(68.,96./max(.09,1.-shut)));
         float3 coat = mix(float3(.59,.47,.33),float3(.91,.57,.29),v.shorthair)*light;

@@ -6,8 +6,8 @@
     <key>CFBundleExecutable</key><string>Praline</string>
     <key>CFBundleIdentifier</key><string>local.david.Praline</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>4</string>
-    <key>CFBundleShortVersionString</key><string>1.2.1</string>
+    <key>CFBundleVersion</key><string>5</string>
+    <key>CFBundleShortVersionString</key><string>1.2.2</string>
     <key>CFBundleDevelopmentRegion</key><string>fr</string>
     <key>CFBundleIconFile</key><string>Praline</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>

@@ -46,6 +46,9 @@ pub struct Actor {
     pub sweep: Sweep,
     pub angle: f32,
     pub scale: f32,
+    pub stride: f32,
+    pub signals: crate::tail::Signals,
+    tail: crate::tail::Tail,
     follow: Follow,
     release: End,
     _lib: libloading::Library,
@@ -142,6 +145,9 @@ impl Actor {
                 previous_phase: 0.,
                 motion: Default::default(),
                 motion_rng: fastrand::Rng::new(),
+                stride: 0.,
+                signals: Default::default(),
+                tail: Default::default(),
                 warmth: 0.6,
                 target: [48., 44.],
                 mix: 1.,
@@ -234,10 +240,10 @@ impl Actor {
         if self.last != clip || restart {
             self.motion = crate::limbs::Accent::sample(&mut self.motion_rng, self.warmth);
             self.from.copy_from_slice(&self.m[..928]);
-            self.mix = if self.last.is_empty()
-                || self.last == "turn"
-                || matches!(clip, "loaf" | "sleep" | "held")
-            {
+            if self.last == "turn" && self.from[912] > 2.5 {
+                crate::limbs::face_other_way(&mut self.from);
+            }
+            self.mix = if self.last.is_empty() || matches!(clip, "loaf" | "sleep" | "held") {
                 1.
             } else {
                 0.
@@ -303,18 +309,40 @@ impl Actor {
             let blink = ((phase - 0.987) / 0.013).clamp(0., 1.);
             m[918] = (m[918] * (1. - f)).max(blink * blink * f);
         }
-        crate::limbs::solve(
-            m,
-            &self.poses[start..],
-            self.short,
+        if matches!(
             clip,
-            t,
-            variant,
-            (aim, self.motion),
-        );
+            "walk"
+                | "stalk"
+                | "idle"
+                | "look"
+                | "sniff"
+                | "arch"
+                | "nuzzle"
+                | "focus"
+                | "flick"
+                | "eager"
+                | "rub"
+                | "recoil"
+                | "turn"
+        ) {
+            crate::limbs::gait::place(m, self.short, clip, t, self.stride, self.motion);
+        } else if matches!(clip, "run" | "sprint") {
+            crate::limbs::gait::gallop(m, self.short, t, self.stride);
+        } else {
+            crate::limbs::solve(
+                m,
+                &self.poses[start..],
+                self.short,
+                clip,
+                t,
+                variant,
+                (aim, self.motion),
+            );
+        }
         if clip == "jump" && self.angle != 0. {
             crate::limbs::grip_sill(m, t);
         }
+        self.tail.pose(m, self.short, clip, dt, self.signals);
         if f < 1. {
             crate::limbs::transition(&self.from, m, f)
         }
@@ -330,21 +358,7 @@ impl Actor {
                 m[i * 16..][..16].copy_from_slice(&moved.to_cols_array());
             }
         }
-        let pads = if self.short {
-            [
-                (5, Vec3::new(0.081, 0.004, -0.072)),
-                (10, Vec3::new(-0.077, 0.009, -0.024)),
-                (20, Vec3::new(0.064, 0.007, 0.385)),
-                (26, Vec3::new(-0.059, 0.009, 0.394)),
-            ]
-        } else {
-            [
-                (6, Vec3::new(0.078, 0.005, -0.094)),
-                (11, Vec3::new(-0.096, 0.008, -0.023)),
-                (21, Vec3::new(0.059, 0.007, 0.348)),
-                (27, Vec3::new(-0.065, 0.009, 0.366)),
-            ]
-        };
+        let pads = crate::limbs::gait::pads(self.short);
         // Through take-off and landing the lowest pad fixes the ground plane.
         // Do not let a strand or a swinging tail act as a fifth leg.
         if matches!(clip, "launch" | "land") {
@@ -395,7 +409,11 @@ impl Actor {
         if clip == "turn" || self.angle != 0. {
             dx = (-96. - 1.5 * body * (cs / 0.29f32.cos()).clamp(-1., 1.)).round() as i32;
         }
-        dx = dx.max(-x0).min(575 - x1);
+        // The extra 14 pixels of transparent gutter should not move the
+        // camera during stance. The tail bends in depth to stay in frame.
+        if !matches!(clip, "walk" | "stalk" | "run" | "sprint") {
+            dx = dx.max(-x0).min(575 - x1);
+        }
         let rise = if matches!(clip, "run" | "sprint") {
             (507 - y1).max(0).min((395 - y1 + y0).max(0))
         } else {

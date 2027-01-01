@@ -1715,6 +1715,16 @@ impl Life {
             } else {
                 f
             };
+            // Pause part way into a stalk, then close the remaining gap.
+            // Retiming distance, rather than the feet, preserves all contacts.
+            let f = if clip == "stalk" && m.time > 1.1 && matches!(self.variant, 0 | 3) {
+                let q = if self.variant == 0 { 0.37 } else { 0.59 };
+                let x = ((f - q) * 8.).clamp(-1., 1.);
+                let offset = (1. - x * x).powi(3);
+                f - 0.123 * x * offset
+            } else {
+                f
+            };
             self.x = self.start[0] + (m.x - self.start[0]) * f;
         }
         if matches!(clip, "walk" | "stalk" | "run" | "sprint") {
@@ -1783,6 +1793,19 @@ impl Life {
             self.finish()
         }
     }
+    pub fn social_context(&self) -> (f32, bool) {
+        let age = (self.tick - self.last_pet).max(0.);
+        (
+            (0.71 * self.pleasure).min(1.) * (-age / 3.5).exp(),
+            self.tick < self.call_until,
+        )
+    }
+    pub fn stride(&self) -> (f32, f32) {
+        crate::limbs::gait::stride(
+            (self.active.x - self.start[0]).abs() / self.cfg.size,
+            self.active.clip,
+        )
+    }
     pub fn pose(&self) -> (&'static str, f32) {
         let c = self.active.clip;
         if c == "nose" {
@@ -1804,12 +1827,7 @@ impl Life {
             return ("reach", self.phase);
         }
         let cycles = match c {
-            "walk" | "stalk" => ((self.active.x - self.start[0]).abs() / self.cfg.size / 71.)
-                .round()
-                .max(1.),
-            "run" | "sprint" => ((self.active.x - self.start[0]).abs() / self.cfg.size / 119.)
-                .round()
-                .max(1.),
+            "walk" | "stalk" | "run" | "sprint" => self.stride().0,
             "sleep" | "loaf" => 3.,
             "held" => 36.,
             _ => 1.,

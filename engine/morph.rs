@@ -24,13 +24,33 @@ fn sculpt(p: [f32; 3], short: bool) -> [[f32; 3]; 3] {
     // negative space between the legs without splitting the medial seam.
     let bib = front * band(y, 0.156, 0.293, 0.351, 0.46) * (1. - head);
     let neck = front * band(y, 0.251, 0.348, 0.399, 0.488);
-    q[2] -= ramp(0.235, 0.515, z) * (if short { 0.096 } else { 0.058 }) * bib;
-    q[0] *= 1. - 0.122 * bib - 0.048 * neck;
-    q[1] += 0.014 * bib * (1. - ramp(0.298, 0.393, y));
+    q[2] -= ramp(0.235, 0.515, z) * (if short { 0.07 } else { 0.05 }) * bib;
+    // Roll the projecting edge of the sternum back under the throat.
+    // The correction fades before the chin, even in a three-quarter view.
+    let chest = band(y, 0.215, 0.302, 0.356, 0.425) * ramp(0.302, 0.49, z);
+    q[2] -= (if short { 0.039 } else { 0.019 }) * chest;
+    let throat = band(y, 0.326, 0.383, 0.406, 0.496) * ramp(0.271, 0.453, z);
+    q[1] -= (if short { 0.016 } else { 0.006 }) * throat;
+    q[2] += 0.012 * throat;
+    q[0] *= 1. - 0.078 * bib + 0.022 * neck;
+    q[1] += 0.004 * bib * (1. - ramp(0.298, 0.393, y));
     q[1] -= 0.012 * band(z, 0.088, 0.255, 0.297, 0.458) * ramp(0.299, 0.437, y) * (1. - head);
-    q[0] += 0.012 * limb * side - (x - center) * (0.26 * shaft + 0.045 * limb);
-    q[2] -= (z - axis) * shaft * (0.29 + 0.045 * elbow);
-    q[2] -= 0.012 * limb * elbow;
+    q[0] += 0.012 * limb * side - (x - center) * (0.18 * shaft + 0.024 * limb);
+    q[2] -= (z - axis) * shaft * (0.20 + 0.036 * elbow);
+    q[2] -= 0.008 * limb * elbow;
+    // The muscles above the elbow blend into the barrel. Flatten the
+    // old step at the brisket and round the leading edge of each shoulder.
+    let scapula = band(z, 0.15, 0.256, 0.317, 0.405) * band(y, 0.215, 0.32, 0.446, 0.515);
+    q[0] += x * scapula * 0.062;
+    q[1] += 0.012 * scapula * ramp(0.337, 0.445, y);
+    q[1] -= 0.016 * band(z, 0.12, 0.18, 0.255, 0.336) * band(y, 0.09, 0.176, 0.247, 0.31);
+    q[2] += 0.004 * front * band(y, 0.09, 0.167, 0.208, 0.302);
+    // Fill the cheek line while keeping the eye corners and nose registered.
+    let cheek = band(y, 0.404, 0.483, 0.516, 0.579) * head;
+    q[0] += x * cheek * (if short { 0.124 } else { 0.054 });
+    q[1] -= cheek * 0.006;
+    q[1] -= ramp(0.564, 0.699, y) * head * (if short { 0.015 } else { 0.003 });
+    q[0] += x * head * band(y, 0.519, 0.565, 0.604, 0.65) * 0.041;
     // Pads broaden at the toes. Keep the sole fixed instead of inflating
     // the whole carpus with it.
     q[0] += (x - center) * limb * toes * 0.093;

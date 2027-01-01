@@ -1,3 +1,5 @@
+#[path = "gait.rs"]
+pub mod gait;
 #[path = "wash.rs"]
 mod wash;
 use glam::{Mat4, Quat, Vec2, Vec3};
@@ -17,6 +19,25 @@ fn angle(a: Vec2) -> f32 {
 fn wrap(a: f32) -> f32 {
     a.sin().atan2(a.cos())
 }
+// The desktop changes its horizontal flip when a turn completes. Rebase
+// the previous skeleton into that view, including near/far limb identity,
+// so the first frame of the next action can still be interpolated.
+pub fn face_other_way(old: &mut [f32; 928]) {
+    let before = *old;
+    let flip = Mat4::from_scale(Vec3::new(-1., 1., 1.));
+    for j in 0..57 {
+        let other = match j {
+            2..=6 => j + 5,
+            7..=11 => j - 5,
+            16..=21 => j + 6,
+            22..=27 => j - 6,
+            _ => j,
+        };
+        put(old, j, flip * mat(&before, other) * flip);
+    }
+    old[912] = std::f32::consts::PI - old[912];
+    old[922] = 2. - old[922];
+}
 pub fn transition(old: &[f32], m: &mut [f32], t: f32) {
     for j in 0..57 {
         let a = mat(old, j);
@@ -24,20 +45,24 @@ pub fn transition(old: &[f32], m: &mut [f32], t: f32) {
         let q = Quat::from_mat4(&a)
             .normalize()
             .slerp(Quat::from_mat4(&b).normalize(), t);
-        // Interpolate around the tail joints, not the mesh origin. A large
-        // rotation around the origin used to sweep the tip under the feet
-        // when changing from an alert stance to a jump crouch.
-        let x = if (50..=53).contains(&j) {
-            let pivot = [
-                Vec3::new(0., 0.396, -0.242),
-                Vec3::new(0., 0.457, -0.315),
-                Vec3::new(0., 0.54, -0.411),
-                Vec3::new(0., 0.618, -0.485),
-            ][j - 50];
-            a.transform_point3(pivot).lerp(b.transform_point3(pivot), t) - q * pivot
-        } else {
-            a.w_axis.lerp(b.w_axis, t).truncate()
+        // A rotating joint follows its own pivot through a transition.
+        // Lerping the matrix offsets directly made paws and muzzle arc
+        // through the chest whenever the rotation changed sharply.
+        let side = if j < 22 { 1. } else { -1. };
+        let pivot = match j {
+            17 | 23 => Vec3::new(side * 0.068, 0.34, 0.34),
+            18 | 24 => Vec3::new(side * 0.064, 0.201, 0.32),
+            19..=21 | 25..=27 => Vec3::new(side * 0.063, 0.035, 0.36),
+            2..=11 => Vec3::new(if j < 7 { 0.078 } else { -0.078 }, 0.055, -0.067),
+            50 => Vec3::new(0., 0.396, -0.242),
+            51 => Vec3::new(0., 0.457, -0.315),
+            52 => Vec3::new(0., 0.54, -0.411),
+            53 => Vec3::new(0., 0.618, -0.485),
+            54 => Vec3::new(0.022, 0.568, -0.446),
+            55 | 56 => Vec3::new(0., 0.466, 0.394),
+            _ => Vec3::ZERO,
         };
+        let x = a.transform_point3(pivot).lerp(b.transform_point3(pivot), t) - q * pivot;
         put(m, j, Mat4::from_rotation_translation(q, x));
     }
 }
@@ -73,33 +98,7 @@ pub fn solve(
     let (aim, accent) = target;
     let up = clip == "reach";
     let strike = matches!(clip, "reach" | "swat" | "catch");
-    let planted = matches!(
-        clip,
-        "idle"
-            | "look"
-            | "sniff"
-            | "arch"
-            | "nuzzle"
-            | "focus"
-            | "flick"
-            | "eager"
-            | "rub"
-            | "eat"
-            | "drink"
-            | "recoil"
-            | "belly"
-    );
-    // Keep the stride in world space even when a turn is seen head-on.
-    // A constant offset through stance preserves the ground speed of each pad.
-    if matches!(clip, "turn" | "walk" | "stalk") {
-        let retract = if clip == "turn" { 0.081 } else { 0.041 };
-        for side in [17, 23] {
-            for (k, weight) in [0., 0.25, 0.85, 1., 1.].into_iter().enumerate() {
-                let offset = Mat4::from_translation(-Vec3::Z * retract * weight);
-                put(m, side + k, offset * mat(m, side + k));
-            }
-        }
-    }
+    let planted = matches!(clip, "eat" | "drink" | "belly");
     if !strike && !planted && clip != "groom" {
         return;
     }
@@ -152,13 +151,6 @@ pub fn solve(
         let p0 = mat(idle, side + if short { 3 } else { 4 }).transform_point3(tip);
         let shoulder0 = mat(idle, side).transform_point3(root);
         let mut shoulder = mat(m, side).transform_point3(root);
-        if matches!(clip, "nuzzle" | "arch") {
-            // The cat leans into the hand before unweighting a forepaw.
-            // The opposite pad stays on the surface for the whole step.
-            let weight = accent.weight(t);
-            shoulder.x += 0.011 * weight;
-            shoulder.y -= 0.008 * weight.abs();
-        }
         if clip == "groom" {
             let extension = (proj(shoulder).y - 112. * m[920] - 37.).clamp(0., 9.);
             shoulder -= u * (extension / 112.);
@@ -186,12 +178,7 @@ pub fn solve(
         } else {
             0.48
         };
-        if matches!(clip, "nuzzle" | "arch") {
-            let light = (accent.weight(t) * if near { 1. } else { -1. }).max(0.);
-            goal.x += 1.35 * light;
-            goal.y += 3.4 * light * light;
-            bend -= 0.17 * light;
-        } else if let Some(wash) = &wash {
+        if let Some(wash) = &wash {
             (goal, bend) = wash.foot(near, rest, s, floor);
         } else if strike && (up || near) {
             let v = variant % 5;
@@ -238,7 +225,7 @@ pub fn solve(
                 [1., -5., 0., 4., -4.][v] * before + [4., -5., 1., -4., 2.][v] * after,
                 [5., 7., 3., -4., 5.][v] * before - [6., 3., 2., 8., 5.][v] * after,
             );
-            let path = if near {
+            let mut path = if near {
                 cock.lerp(target, beat) + swing
             } else {
                 // Opposite paw balances the rise, then closes after the lead.
@@ -247,11 +234,20 @@ pub fn solve(
                     beat,
                 )
             };
+            // The fishing gesture tests just above the surface before
+            // gathering a low target towards the chest with a hooked paw.
+            if low && v == 3 {
+                let test = tap(peak - 0.155, 0.098, 0.071);
+                let scoop = tap(peak + 0.14, 0.128, 0.177);
+                path = path.lerp(target + Vec2::new(-4., 5.), 0.83 * test);
+                path = path.lerp(target + Vec2::new(-14., 3. + 6. * scoop), scoop);
+                bend -= 0.31 * scoop;
+            }
             let mut offset = (rest - proj(shoulder0)).lerp(path, lift);
             offset.y = offset.y.max(3.2 - s.y);
             goal = s + offset;
             let curl = if low {
-                -0.22
+                -0.22 - if v == 3 { 0.42 * after } else { 0. }
             } else {
                 -0.72 + 0.46 * beat - 0.15 * after
             };
@@ -321,7 +317,6 @@ pub struct Accent {
     side: f32,
     pace: f32,
     blink: f32,
-    tail: f32,
     knead: f32,
 }
 impl Accent {
@@ -338,7 +333,6 @@ impl Accent {
             side: 2. * r.f32() - 1.,
             pace: 0.84 + 0.32 * r.f32(),
             blink: 0.38 + 0.31 * r.f32(),
-            tail: 0.54 + 0.60 * r.f32(),
             knead: if r.f32() < 0.18 + 0.52 * warmth {
                 r.f32() * 0.43 + 0.56
             } else {
@@ -355,25 +349,7 @@ impl Accent {
 // Express affection through the cervical chain and shoulder girdle. These
 // are rotations about the current neck, never a camera tilt or face warp.
 pub fn expression(m: &mut [f32], clip: &str, t: f32, v: usize, aim: [f32; 2], accent: Accent) {
-    // The cervical spine reaches forward while moving. Keep whiskers, face
-    // and ruff together and leave room for the shoulders to glide underneath.
-    let reach = match clip {
-        "walk" => 1.,
-        "run" | "sprint" | "stalk" => 0.62,
-        "idle" | "turn" | "look" | "arch" | "nuzzle" | "eager" => 0.44,
-        "sniff" | "focus" => 0.21,
-        _ => 0.,
-    };
-    if reach > 0. {
-        let neck = mat(m, 56).transform_point3(Vec3::new(0., 0.43, 0.35));
-        for (j, weight) in [(55, 1.), (56, 0.53)] {
-            let d = reach * weight;
-            let delta = Mat4::from_translation(neck + Vec3::new(0., -0.071, 0.035) * d)
-                * Mat4::from_rotation_x(0.10 * d)
-                * Mat4::from_translation(-neck);
-            put(m, j, delta * mat(m, j));
-        }
-    }
+    gait::posture(m, clip, t);
     let v = v % 5;
     let curve = |start: f32, peak: f32, hold: f32, end: f32| {
         smooth((t - start) / (peak - start)) * smooth((end - t) / (end - hold))
@@ -500,22 +476,6 @@ pub fn expression(m: &mut [f32], clip: &str, t: f32, v: usize, aim: [f32; 2], ac
                 0.015 * late - 0.014 * height * push + 0.014 * echo,
                 forward * accent.lean + 0.017 * slide * push + 0.019 * echo,
             );
-            // Follow through along the tail after the head starts moving.
-            let hinge = mat(m, 50).transform_point3(Vec3::new(0., 0.39, -0.19));
-            for j in 50..=53 {
-                let k = (j - 50) as f32;
-                let tip = curve(0.06 * k, 0.38 + 0.055 * k, 0.65 + 0.03 * k, 1.);
-                let angle = (tip + 0.23 * echo)
-                    * accent.tail
-                    * (0.29 + 0.067 * v as f32 + 0.043 * k * wave)
-                    * if back { 0.47 } else { 1. };
-                let r = Mat4::from_rotation_x(angle);
-                put(
-                    m,
-                    j,
-                    Mat4::from_translation(hinge) * r * Mat4::from_translation(-hinge) * mat(m, j),
-                );
-            }
             (
                 press * pitch + 0.18 * height * push - 0.17 * echo,
                 press * yaw + 0.15 * slide * late + 0.18 * accent.side * echo,
@@ -574,7 +534,44 @@ pub fn expression(m: &mut [f32], clip: &str, t: f32, v: usize, aim: [f32; 2], ac
                 0.19 * envelope * (phase * 0.54).cos(),
             )
         }
-        "idle" | "look" | "walk" | "run" | "sprint" | "stalk" | "focus" | "sniff" | "rub" => {
+        "focus" | "stalk" => {
+            // Listen, sight the target, lower the chin. The pose depends on
+            // the target's actual elevation and how close it has come.
+            let listen = if clip == "focus" {
+                curve(0., 0.24, 0.45, 0.83)
+            } else {
+                0.
+            };
+            let sink = if clip == "focus" {
+                smooth((t - 0.18) / 0.67)
+            } else {
+                1.
+            };
+            let low = ((63. - aim[1]) / 50.).clamp(0., 1.);
+            let weight = Vec3::new(
+                0.012 * listen * accent.side,
+                -0.039 * low * sink,
+                0.019 * sink,
+            );
+            for (bone, k) in [
+                (12, 0.18),
+                (13, 0.62),
+                (14, 0.75),
+                (15, 0.9),
+                (16, 0.96),
+                (22, 0.96),
+            ] {
+                put(m, bone, Mat4::from_translation(weight * k) * mat(m, bone));
+            }
+            shift = weight + Vec3::new(0., 0.012 * listen, 0.011 * sink);
+            m[919] = 0.86;
+            (
+                0.057 * low * sink,
+                0.061 * listen * accent.side,
+                0.14 * listen * accent.side,
+            )
+        }
+        "idle" | "look" | "walk" | "run" | "sprint" | "sniff" | "rub" => {
             let watch = matches!(clip, "focus" | "look" | "idle" | "sniff" | "eager");
             let sway = if watch { 0.13 } else { 0.046 };
             (

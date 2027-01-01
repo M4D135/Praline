@@ -20,6 +20,7 @@ mod platform;
 #[path = "windows.rs"]
 mod platform;
 mod surface;
+mod tail;
 mod ui;
 #[cfg(target_os = "macos")]
 mod update;
@@ -240,6 +241,8 @@ fn pose(l: &mut Life, a: &mut Actor, dt: f32, pointer: [f32; 2]) -> (RgbaImage, 
         0.36 + l.cat.trust * 0.47 + 0.38 * l.cat.needs.memory.traits[1] - 0.45 * l.cat.stimulation;
     a.character(l.cfg.female, warmth, l.cat.bond.condition as f32);
     a.scale = s;
+    a.stride = l.stride().1;
+    a.signals = tail::Signals::live(l);
     a.angle = l.depth.angle(clip, t);
     let mut cat = a.frame(clip, t, l.variant, dt, l.aim);
     l.contact(a.paw, a.sweep);
