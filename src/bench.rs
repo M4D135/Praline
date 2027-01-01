@@ -273,7 +273,14 @@ pub fn reel(root: &std::path::Path, lib: &std::path::Path, cats: &[Profile]) -> 
         l.cat
             .restore_profile(54, [p.activity, p.affection, p.play], female);
         l.cat.trust = 0.82;
-        let sequence = if touch {
+        let sequence = if std::env::args().any(|a| a == "--wash") {
+            let frames = if std::env::args().any(|a| a == "--quick") {
+                20
+            } else {
+                300
+            };
+            (0..5).map(|v| ("groom", frames, v)).collect()
+        } else if touch {
             vec![
                 ("idle", 60, 0),
                 ("head", 122, 0),
@@ -372,7 +379,12 @@ pub fn reel(root: &std::path::Path, lib: &std::path::Path, cats: &[Profile]) -> 
                 } else if let Some(q) = target {
                     l.aim = q;
                 }
-                let (mut img, _) = pose(&mut l, &mut a, 1. / 60., [0.; 2]);
+                let (mut img, _) = pose(
+                    &mut l,
+                    &mut a,
+                    if n == 20 { 0.25 } else { 1. / 60. },
+                    [0.; 2],
+                );
                 for (x, y, p) in img.enumerate_pixels_mut() {
                     let k = 1. - p[3] as f32 / 255.;
                     let glow =

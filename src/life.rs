@@ -78,6 +78,7 @@ pub struct Life {
     stroke: Stroke,
     styles: [Variety; 6],
     mint_styles: Variety,
+    groom_styles: Variety,
     mint_style: usize,
     last_pet: f32,
     call: Call,
@@ -156,6 +157,7 @@ impl Life {
             stroke: Stroke::default(),
             styles: Default::default(),
             mint_styles: Default::default(),
+            groom_styles: Default::default(),
             mint_style: 0,
             last_pet: -10.,
             call: Call::default(),
@@ -1282,6 +1284,7 @@ impl Life {
             }
             Groom => {
                 self.last_groom = self.tick;
+                self.variant = self.groom_styles.weighted([0.49, 0.38, 0.24, 0.28, 0.12]);
                 self.wait("groom", 4.65 + self.variant as f32 * 0.26);
             }
             Rub => {

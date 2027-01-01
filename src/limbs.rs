@@ -1,3 +1,5 @@
+#[path = "wash.rs"]
+mod wash;
 use glam::{Mat4, Quat, Vec2, Vec3};
 fn smooth(v: f32) -> f32 {
     let x = v.clamp(0., 1.);
@@ -57,6 +59,13 @@ pub fn solve(
     variant: usize,
     target: ([f32; 2], Accent),
 ) {
+    let wash = if clip == "groom" {
+        let wash = wash::Wash::new(t, variant, target.1);
+        wash.apply(m, short, t);
+        Some(wash)
+    } else {
+        None
+    };
     let (aim, accent) = target;
     let up = clip == "reach";
     let strike = matches!(clip, "reach" | "swat" | "catch");
@@ -170,27 +179,8 @@ pub fn solve(
             goal.x += 1.35 * light;
             goal.y += 3.4 * light * light;
             bend -= 0.17 * light;
-        } else if clip == "groom" {
-            let sit = smooth(t * 6.) * smooth((1. - t) * 6.);
-            let grounded = Vec2::new(s.x + if near { 2. } else { 7. }, floor + 2.6);
-            goal = rest.lerp(grounded, sit);
-            if near {
-                let lift = smooth((t - 0.155) / 0.17) * smooth((0.87 - t) / 0.18);
-                let lick = (t * std::f32::consts::TAU * (5. + (variant % 3) as f32)).sin();
-                let wipe = stroke(0.52, 0.12).max(if variant % 2 == 1 {
-                    stroke(0.685, 0.095)
-                } else {
-                    0.
-                });
-                let nose = proj(mat(m, 55).transform_point3(muzzle(short)));
-                let cheek = Vec2::new(
-                    (nose.x - s.x + 2.8 - 4.2 * wipe).clamp(14., 24.),
-                    (nose.y - s.y - 2.7 + 1.6 * lick + 8. * wipe).clamp(3., 21.),
-                );
-                // First fold forward, then lift. Never cut through the chest.
-                goal = goal.lerp(s + cheek, lift) + Vec2::X * (47. * lift * (1. - lift));
-                bend += (0.18 + wipe * 0.23 - bend) * lift;
-            }
+        } else if let Some(wash) = &wash {
+            (goal, bend) = wash.foot(near, rest, s, floor);
         } else if strike && (up || near) {
             let v = variant % 5;
             let peak = [0.485, 0.56, 0.405, 0.47, 0.53][v] + 0.019 * accent.side;
@@ -541,17 +531,6 @@ pub fn expression(m: &mut [f32], clip: &str, t: f32, v: usize, aim: [f32; 2], ac
             m[918] = 0.71 * curve(0., 0.14, 0.18, 0.4);
             shift.z = -away * if strong { 0.043 } else { 0.016 };
             (0.13 * away, (-0.13 - 0.075 * v as f32) * away, 0.1 * late)
-        }
-        "groom" => {
-            let lick = (t * std::f32::consts::TAU * (5. + (v % 3) as f32)).sin();
-            let wash = curve(0.22, 0.34, 0.7, 0.81);
-            m[918] = wash * (0.71 + 0.23 * lick);
-            shift.y = wash * (-0.017 + 0.009 * lick);
-            (
-                wash * 0.05,
-                0.08 * wash * accent.tilt,
-                -0.08 * late * accent.lean,
-            )
         }
         "launch" | "land" | "jump" | "bound" => {
             // A small head counter-rotation anticipates the change of pitch.

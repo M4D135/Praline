@@ -170,7 +170,11 @@ impl Actor {
             _ => clip,
         };
         let [start, count, options] = self.clips[base];
-        let time = if clip == "reach" {
+        let time = if clip == "groom" {
+            // Use only the sit-down of the source take. The head and paws
+            // are choreographed together by the live grooming controller.
+            t.min(1. - t).min(0.17)
+        } else if clip == "reach" {
             // Shorter dwell at maximum extension, slower rise and descent.
             let x = t.clamp(0., 1.);
             x - 0.068 * (x * std::f32::consts::TAU).sin()
@@ -190,7 +194,10 @@ impl Actor {
         }
         let aim = self.target;
         let restart = t < self.previous_phase
-            && matches!(clip, "arch" | "nuzzle" | "recoil" | "flick" | "belly");
+            && matches!(
+                clip,
+                "arch" | "nuzzle" | "recoil" | "flick" | "belly" | "groom"
+            );
         self.previous_phase = t;
         if self.last != clip || restart {
             self.motion = crate::limbs::Accent::sample(&mut self.motion_rng, self.warmth);

@@ -622,3 +622,42 @@ fn repeated_strokes() {
         assert!(paths.len() > 1000 && worst < 1.);
     }
 }
+
+#[test]
+#[cfg(target_os = "macos")]
+#[ignore = "Rendu des cinq toilettes avec FERRO"]
+fn grooming() {
+    fastrand::seed(405);
+    let lib = Path::new(".build/target/release/libpraline_ferro.dylib");
+    for p in profiles().iter().take(2) {
+        let mut a = Actor::load(Path::new(ROOT), lib, p).unwrap();
+        for v in 0..5 {
+            let mut gap = f32::INFINITY;
+            let mut toe = 0_f32;
+            let mut floating = 0_f32;
+            for step in 0..=50 {
+                let t = step as f32 / 50.;
+                a.frame("groom", t, v, 0.1, [36., 57.]);
+                if (0.32..0.42).contains(&t) {
+                    gap = gap.min((a.paw[0] - a.muzzle[0]).hypot(a.paw[1] - a.muzzle[1]));
+                }
+                if (0.32..0.74).contains(&t) {
+                    toe = toe.max(a.pads[1][1]);
+                    floating = floating.max(a.pads[2][1].abs());
+                }
+                if (0.32..0.74).contains(&t) && v >= 2 {
+                    assert!(a.pads[3][1].abs() < 3., "appui avant {:?}", a.pads);
+                }
+            }
+            assert!(floating < 3.);
+            if v < 2 {
+                assert!(gap < 5., "museau trop loin de la patte ({gap})");
+            }
+            assert_eq!(toe > 38., v == 4);
+            eprintln!(
+                "{} {v} écart {gap:.2}, talon {toe:.2}, appui {floating:.2}",
+                p.id
+            );
+        }
+    }
+}

@@ -450,6 +450,14 @@ impl Ui {
                 }
             } else if n.cooldown > 64. && matches!(life.active.clip, "loaf" | "settle" | "rise") {
                 "Retour au calme"
+            } else if life.active.clip == "groom" {
+                [
+                    "Lave son museau",
+                    "Nettoie ses oreilles",
+                    "Lèche son poitrail",
+                    "Lèche son flanc",
+                    "Grande toilette",
+                ][life.variant % 5]
             } else if cat.affect.wary() > 0.33 {
                 "Méfiant"
             } else {
