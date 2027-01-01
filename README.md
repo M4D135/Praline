@@ -1,0 +1,47 @@
+# Praline
+
+Un chat de bureau pour macOS 14 ou plus récent sur Mac Apple Silicon. Il explore les surfaces du bureau, réagit aux gestes de la souris et peut jouer tout seul. Le menu s’ouvre depuis la patte dans la barre des menus ou par un clic droit sur le chat.
+
+<img src="Portraits/Roux.png" width="270" alt="Gouttière roux"> <img src="Portraits/Maine.png" width="270" alt="Maine Coon">
+
+## Prise en main
+
+- **L’appeler** — fais deux allers-retours horizontaux rapides avec le pointeur. Praline observe, approche et tente d’attraper la cible. Un passage près de ses pattes peut aussi déclencher une réaction spontanée.
+- **Le caresser** — clique sur la tête, le dos, le ventre ou la queue, ou glisse doucement à l’horizontale. Les caresses répétées modifient sa tolérance. Il peut fermer les yeux, se frotter, s’arquer, agiter la queue, feuler et prendre ses distances.
+- **Le porter** — maintiens le clic et déplace la souris vers le haut. La prise du personnage s’ancre à la nuque. Relâche au-dessus d’un appui pour le reposer.
+- **Le laisser jouer** — choisis le laser, la plume ou la pelote. La pelote roule, rebondit et repart sous les coups de patte. Le réglage « Aucun » laisse le chat libre. « Pause » suspend ses déplacements. Le son possède son propre interrupteur.
+- **Choisir un chat** — clique sur le portrait. La recherche et les pages de neuf portraits donnent accès à 90 profils, dont des variantes de longueur de poil et des chats de gouttière. Les trois tailles utilisent des facteurs de 0,6, 1 et 1,6.
+
+## Surfaces et confidentialité
+
+Les rebords des fenêtres sont calculés à partir de leur géométrie visible. Si le Dock disparaît, le bas de l’écran sert de sol. En plein écran, le chat peut grimper sur un bord latéral quand il ne trouve aucun autre appui.
+
+La fonction « Explorer les éléments des apps » utilise l’autorisation **Réglages Système → Confidentialité et sécurité → Accessibilité → Praline**. La permission macOS est large. Le code se limite à repérer des éléments et leurs parents dans la fenêtre active et à demander leur rôle, leur position et leur taille. Il ne consulte ni contenu textuel, ni titre, ni URL et ne déclenche aucune action d’accessibilité. Une app qui expose peu d’éléments peut ne fournir aucun appui. Les contours de groupes sans bord visible, les changements rapides de fenêtre ou le défilement peuvent rendre une position approximative.
+
+L’option du Bureau utilise l’autorisation d’automatisation du Finder pour récupérer les positions des icônes. Elle ne modifie ni les fichiers ni leur classement. Certaines configurations du Dock n’exposent pas sa largeur exacte. Praline l’estime alors d’après sa hauteur et le nombre d’éléments. Le traitement se fait sur le Mac. L’app ne nécessite aucun accès réseau à l’exécution.
+
+## Compilation et vérification
+
+Utiliser Xcode avec ses outils en ligne de commande, Rust avec Cargo, uv et une copie de FERRO. La révision utilisée est `ccae9c61ddc89282ed6a51975be68ee4af51bba0`. Par défaut, le chemin de FERRO est `~/Projects/ferro`. Il peut être redéfini avec la variable `FERRO`. Ce moteur est une dépendance séparée.
+
+```sh
+./build.sh
+open .build/Praline.app
+```
+
+Le script vérifie les empreintes des modèles, construit la bibliothèque statique de FERRO, compile le programme, signe localement l’app et exécute ses tests. Les tests peuvent aussi se lancer avec `.build/Praline.app/Contents/MacOS/Praline --test`. La signature locale peut nécessiter de renouveler une autorisation après une reconstruction. Le paquet n’est pas notarié.
+
+`./render.sh` régénère les portraits et les deux collections de poses avec Metal. Après modification du squelette ou des matériaux, exécuter ce script puis `./build.sh`. Le dossier `work` conserve les entrées de génération et les fichiers temporaires hors Git.
+
+## Rendu et tempérament
+
+Le Maine Coon et le gouttière roux utilisent deux maillages différents. Le squelette partagé comporte 55 articulations. Les images des deux chats principaux sont précalculées en 3D avec FERRO et Metal, puis réduites à 576 × 432 pixels. Les autres profils utilisent le même moteur à la demande, avec des maillages allégés et un cache. Les matériaux et les paramètres de morphologie modifient la robe, le volume, la longueur des membres, le museau, les oreilles et la queue selon le profil.
+
+Le catalogue s’appuie sur les nomenclatures [FIFé](https://fifeweb.org/cats/breeds/), [TICA](https://tica.org/browse-all-breeds/) et [CFA](https://cfa.org/breeds/). Il comprend des variantes qui ne constituent pas des races distinctes. Les morphologies sont approximatives, en particulier les profils nus, les museaux plats, les oreilles repliées et les queues très courtes. Le profil polydactyle ne simule pas de doigts supplémentaires. Un tempérament pilote le rythme, l’intérêt pour le jeu et la sensibilité aux caresses. Ces réglages interprètent des tendances et laissent de la place aux réactions individuelles. Voir le [cours de l’université d’Helsinki](https://courses.mooc.fi/org/uh-veterinary-biosciences/courses/me-and-my-cat/chapter-3/feline-personality) et le [portrait du Maine Coon par la CFA](https://cfa.org/breed/maine-coon-cat/).
+
+## Crédits et références
+
+- Les deux maillages de [Maine Coon](https://grab3d.com/models/animals/maine-coon-cat/) et de [chat domestique](https://grab3d.com/models/animals/cat/) proviennent de Grab3D. Leurs métadonnées indiquent CC0-1.0. Rig.py adapte le second au squelette et aux animations de base du premier. Les poses supplémentaires, matières et mouvements du bureau sont propres à Praline.
+- La [démonstration de Kinako](https://x.com/kinakodev/status/2138908153605710279) sert de référence pour les interactions. Aucun extrait ni élément graphique de la vidéo n’est inclus.
+- Étude des mouvements à partir des [séquences de marche](https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0003808), du [trot et galop de Muybridge](https://commons.wikimedia.org/wiki/File:Cat_trotting,_changing_to_a_gallop.gif), du [saut au ralenti](https://commons.wikimedia.org/wiki/File:Katzensprung_in_Zeitlupe.webm), de la [toilette](https://commons.wikimedia.org/wiki/File:Housecat_Grooming_Itself.webm) et des travaux sur [l’amortissement à la réception](https://pmc.ncbi.nlm.nih.gov/articles/PMC6721424/).
+- Pour les caresses, voir [l’influence de la zone touchée](https://www.sciencedirect.com/science/article/pii/S0168159114002779) et [les signes de confort et d’évitement](https://pmc.ncbi.nlm.nih.gov/articles/PMC8381768/). Les effets de ronronnement et de feulement ont été générés pour Praline avec Sound.

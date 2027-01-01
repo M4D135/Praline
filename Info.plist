@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>Praline</string>
+    <key>CFBundleExecutable</key><string>Praline</string>
+    <key>CFBundleIdentifier</key><string>local.david.Praline</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>1.0</string>
+    <key>CFBundleDevelopmentRegion</key><string>fr</string>
+    <key>CFBundleIconFile</key><string>Praline</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>LSUIElement</key><true/>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Praline demande au Finder les positions des icônes du Bureau pour que le chat puisse y sauter. Aucun fichier ne sera déplacé.</string>
+</dict>
+</plist>
