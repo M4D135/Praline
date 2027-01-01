@@ -19,7 +19,66 @@ import simd
                     float dv = k==2||k==4||k==5 ? 1:0;
                     float3 p,n,c;
                     float2 st;
-                    if(motion.y==0.) {
+                    if(motion.y==4.) {
+                        // Paired, ridged leaves of the catnip sprig.
+                        uint leaf=cell/(24*12);
+                        float a=(float(leaf)*2.39996);
+                        float t=(float(cell%24)+du)/24.;
+                        float u=(float((cell/24)%12)+dv)/6.-1.;
+                        float radius=sin(3.141593*t)*(.185+.018*cos(54.*t));
+                        float2 xy=rot(float2((.59+.14*sin(a*4.))*t,u*radius),a);
+                        p=float3(xy.x,.04+.18*t+.12*sin(3.14*t)-.06*abs(u)+.014*leaf,xy.y);
+                        n=normalize(float3(-xy.x,.92,xy.y-.12));
+                        p.yz=rot(p.yz,.41); n.yz=rot(n.yz,.41);
+                        c=mix(float3(.075,.27,.15),float3(.52,.75,.22),.28+.23*sin(a)+.38*t);
+                        if(abs(u)<.01)c=float3(.62,.81,.39);
+                        st=float2(t*33.,u*18.);
+                    } else if (motion.y>=2.) {
+                        // A turned ceramic profile, glazed lip, foot and interior, viewed from above.
+                        bool wet = motion.y==3.;
+                        float fill = 1.-motion.x/12.;
+                        float3 glaze = wet ? float3(.13,.51,.61) : float3(.84,.24,.135);
+                        float3 cream = float3(.99,.88,.72);
+                        if(cell<128*12) {
+                            uint line=cell/128;
+                            float u=(float(cell%128)+du)*6.283185/128.;
+                            float2 profile[13]={float2(0,-.25),float2(.75,-.25),float2(.85,-.228),float2(.88,-.18),
+                                float2(.875,-.142),float2(.76,.11),float2(.76,.145),float2(.736,.173),
+                                float2(.68,.175),float2(.653,.149),float2(.58,-.09),float2(.51,-.137),float2(0,-.137)};
+                            float2 point=mix(profile[line],profile[line+1],dv);
+                            float2 diff=profile[line+1]-profile[line];
+                            p=float3(cos(u)*point.x,point.y,sin(u)*point.x);
+                            n=normalize(float3(cos(u)*diff.y,-diff.x,sin(u)*diff.y));
+                            c = line==2 ? glaze*.73 : line>=5 ? cream : glaze;
+                            float2 mark=float2(asin(cos(u))*.77,point.y+.017);
+                            if (line==4) {
+                                float pad=length(mark*float2(1.,1.24)+float2(0,.039));
+                                float toe=length(float2(abs(mark.x)-.066,mark.y-.019));
+                                float dot1=length(float2(abs(mark.x)-.022,mark.y-.05));
+                                if(pad<.057||toe<.022||dot1<.021)c=cream;
+                            }
+                        } else if(wet) {
+                            float u=(float(cell%128)+du)*6.283185/128.;
+                            float r=(float((cell-1536)/128)+dv)/30.*(.585+.071*fill);
+                            float wave=sin(28.*r+motion.x*2.7);
+                            p=float3(cos(u)*r,-.107+.245*fill+.006*wave,sin(u)*r);
+                            n=normalize(float3(.14*wave*cos(u),1.,.14*wave*sin(u)));
+                            c=mix(float3(.09,.48,.68),float3(.57,.91,1.),.38+.33*wave+.2*cos(u));
+                        } else {
+                            uint pellet = (cell-1536)/(12*8);
+                            float u=(float(cell%12)+du)*6.283185/12.;
+                            float v=(float(((cell-1536)/12)%8)+dv)*3.141593/8.;
+                            float angle=float(pellet)*2.39996;
+                            float r=.535*sqrt(fract(float(pellet)*.01741));
+                            float3 center=float3(cos(angle)*r,-.081+.121*float(pellet/57)+.036*sin(7.*angle),sin(angle)*r);
+                            if (float(pellet)>=171.*fill) center.y=-.14;
+                            n=float3(cos(u)*sin(v),cos(v),sin(u)*sin(v));
+                            p=center+n*float3(.089,.078,.09)*(float(pellet)>=171.*fill?0.:1.);
+                            c=mix(float3(.33,.117,.037),float3(.82,.415,.148),.48+.42*sin(angle*2.4));
+                        }
+                        p.yz=rot(p.yz,.348); n.yz=rot(n.yz,.348);
+                        st=float2(0.,3.141593/2.);
+                    } else if(motion.y==0.) {
                         // Eleven overlaid windings of twisted yarn, each modelled as a helical tube.
                         uint loop = cell/(112*9);
                         uint group = loop/11;
@@ -99,18 +158,20 @@ import simd
             gpu, MTLPixelFormat.depth32Float.rawValue, UInt(side), UInt(side), 4, 1, 1)!
         pass.depthAttachment.loadAction = .clear
         pass.depthAttachment.storeAction = .dontCare
-        for kind in ["laine", "plume"] {
-            for i in 0..<48 {
+        for (type, kind) in ["laine", "plume", "repas", "eau", "cataire"].enumerated() {
+            if CommandLine.arguments.contains("--bowls") && type < 2 { continue }
+            let cells = [112 * 9 * 11 * 11, 338 * 10 * 6, 1536 + 12 * 8 * 171, 1536 + 128 * 30, 24 * 12 * 13][type]
+            for i in 0..<(type == 4 ? 1 : type >= 2 ? 13 : 48) {
                 try autoreleasepool {
                     let cmd = queue.makeCommandBuffer()!
                     let encoder = cmd.makeRenderCommandEncoder(descriptor: pass)!
                     encoder.setRenderPipelineState(pipeline)
                     encoder.setDepthStencilState(depth)
-                    var input = SIMD2<Float>(Float(i) * 2 * Float.pi / 48, kind == "laine" ? 0 : 1)
+                    var input = SIMD2<Float>(type >= 2 ? Float(i) : Float(i) * 2 * Float.pi / 48, Float(type))
                     encoder.setVertexBytes(&input, length: 8, index: 0)
                     encoder.drawPrimitives(
                         type: .triangle, vertexStart: 0,
-                        vertexCount: 6 * (kind == "laine" ? 112 * 9 * 11 * 11 : 338 * 10 * 6))
+                        vertexCount: 6 * cells)
                     encoder.endEncoding()
                     cmd.commit()
                     cmd.waitUntilCompleted()

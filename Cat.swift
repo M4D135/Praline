@@ -27,11 +27,18 @@ func approachSpeed(_ cur: CGFloat, _ target: CGFloat, _ dt: CGFloat, _ accel: CG
 }
 
 enum Action: String {
+    case care, request
     case idle, walk, run, turn, jump, held, groom, curl, sleep, wake, look, land, swat
     case rub, focus, stalk, reachUp, catchLow, stretch, sniff, nuzzle, arch, belly, flick, recoil, rebound
 }
 
 struct Cat {
+    var needs = Needs()
+    var serving: Serving?
+    var ordered: Treat?
+    var toyCue = Cue.pointer
+    var pawContact = false
+    var nextRequest: CGFloat = 18
     var activity: CGFloat = 1
     var affection: CGFloat = 1
     var playfulness: CGFloat = 1
@@ -47,6 +54,15 @@ struct Cat {
     var dash = false
     var bound = false
     var strikes = 0
+    var gesture = Gesture.scoop
+    private var recent = [Action: [Gesture]]()
+
+    mutating func chooseGesture(_ intent: Action) {
+        let last = recent[intent] ?? []
+        let choices = Gesture.allCases.filter { !last.contains($0) }
+        gesture = choices.randomElement() ?? .scoop
+        recent[intent] = Array((last + [gesture]).suffix(3))
+    }
     var floor: CGRect
     var ceiling: CGFloat
     var icons = [CGRect]()
@@ -83,7 +99,7 @@ struct Cat {
     var call: CGPoint?
     var approach: CGPoint?
     var apexPhase: CGFloat = 0.5
-    let preparation: CGFloat = 0.24
+    var preparation: CGFloat = 0.38
 
     init(_ dock: CGRect, ceiling: CGFloat = 1100) {
         self.ceiling = ceiling
@@ -105,6 +121,8 @@ struct Cat {
     }
 
     mutating func clearPlans() {
+        serving = nil
+        ordered = nil
         inspecting = nil
         pending = nil
         approach = nil
@@ -125,8 +143,11 @@ struct Cat {
     }
 
     mutating func stroke(_ whereTouched: Spot, force: CGFloat = 1) {
-        guard onFeet else { return }
+        guard onFeet, !busy else { return }
         let sleeping = [.sleep, .curl, .wake].contains(action)
+        let reaction: Action =
+            whereTouched == .head ? .nuzzle : whereTouched == .back ? .arch : whereTouched == .tail ? .flick : .belly
+        if action != reaction { chooseGesture(reaction) }
         clearPlans()
         let irritation: CGFloat
         switch whereTouched {
@@ -135,9 +156,17 @@ struct Cat {
         case .belly: irritation = 0.5
         case .tail: irritation = 0.66
         }
-        stimulation = min(2, stimulation + irritation * force / affection + (sleeping ? 0.21 : 0))
+        let cue: Cue =
+            whereTouched == .head ? .head : whereTouched == .back ? .back : whereTouched == .tail ? .tail : .belly
+        let recalled = needs.memory.predict(cue, energy, stimulation)
+        let cost = irritation * force / affection * (1 - 0.42 * recalled)
+        stimulation = min(2, stimulation + cost + 0.068 * stimulation + (sleeping ? 0.21 : 0))
+        let uncomfortable = sleeping || stimulation > 1 + 0.38 * trust || (whereTouched == .tail && force > 1.6)
+        let reward: Double = uncomfortable ? -0.91 : (cue == .head || cue == .back ? 0.89 : -0.37)
+        needs.memory.learn(cue, reward: reward, energy: energy, irritation: stimulation)
         if stimulation > 1 + 0.38 * trust || (whereTouched == .tail && force > 1.6) {
             trust = max(0, trust - 0.18)
+            if action != .recoil { chooseGesture(.recoil) }
             begin(.recoil, for: 0.74)
         } else if sleeping {
             begin(.wake, for: 1.04)
@@ -147,7 +176,7 @@ struct Cat {
             case .belly: begin(.belly, for: 0.98)
             case .head, .back:
                 trust = min(1, trust + 0.09)
-                begin(whereTouched == .head ? .nuzzle : .arch, for: 1.21 + 0.38 * trust)
+                begin(whereTouched == .head ? .nuzzle : .arch, for: 1.21 + 0.38 * trust + 0.32 * recalled)
             }
         }
     }
@@ -176,6 +205,9 @@ struct Cat {
         start = pos
         released = drop
         let dx = target.x - pos.x
+        let effort = min(1, (abs(dx) * 0.43 + max(0, target.y - pos.y)) / (214 * scale))
+        if !drop { chooseGesture(.jump) }
+        preparation = drop ? 0 : (0.32 + effort * 0.273 + CGFloat.random(in: 0...0.084)) / sqrt(activity)
         let headroom = max(0, ceiling - max(start.y, target.y) - 100 * scale)
         height = drop ? 0 : min(headroom, bound ? max(31, min(80, abs(dx) * 0.19)) : max(49, min(105, abs(dx) * 0.22)))
         let apex = max(start.y, target.y) + height
@@ -241,7 +273,7 @@ struct Cat {
             afterTurn = .focus
             begin(.turn, for: 0.42)
         } else {
-            begin(.focus, for: 0.65 / activity)
+            begin(.focus, for: (0.65 - 0.22 * needs.memory.predict(toyCue, energy, stimulation)) / activity)
         }
     }
 
@@ -265,7 +297,8 @@ struct Cat {
         } else if dy >= 117 && !wasReaching {
             wasReaching = true
             approach = p
-            begin(.reachUp, for: 1.14)
+            chooseGesture(.reachUp)
+            begin(.reachUp, for: 1.14 * gesture.rate)
         } else {
             let closest =
                 ([ground, floor] + icons.filter { reachable($0) }).min { a, b in
@@ -298,13 +331,15 @@ struct Cat {
         clearPlans()
         wasReaching = false
         strikes += 1
+        pawContact = false
         let y = (point.y - pos.y) / scale
-        let motion: Action = y < 28 ? .catchLow : y > 77 && ceiling - pos.y > 127 * scale ? .reachUp : .swat
+        let motion: Action = y < 28 ? .catchLow : y > 61 && ceiling - pos.y > 127 * scale ? .reachUp : .swat
+        chooseGesture(motion)
         if (point.x - pos.x) * dir < -8 {
             afterTurn = motion
             begin(.turn, for: 0.39)
         } else {
-            begin(motion, for: motion == .reachUp ? 1.19 : motion == .swat ? 0.53 : 0.71)
+            begin(motion, for: (motion == .reachUp ? 1.12 : motion == .swat ? 0.54 : 0.68) * gesture.rate)
         }
     }
 
@@ -352,6 +387,15 @@ struct Cat {
             } else {
                 strike(point)
             }
+            return
+        }
+        // An association affects whether the cat takes the initiative, not just
+        // how quickly it responds. Keep unsolicited requests infrequent.
+        let deficit = 1 - min(needs.food, needs.water)
+        let preference = needs.memory.predict(needs.food < needs.water ? .food : .water, energy, stimulation, deficit)
+        if life >= nextRequest && deficit > 0.79 - 0.09 * preference && energy > 0.21 {
+            nextRequest = life + 420 - 118 * preference
+            begin(.request, for: 1.04)
             return
         }
         visits += 1
@@ -407,6 +451,11 @@ struct Cat {
     mutating func update(_ dt: CGFloat) {
         elapsed += dt
         life += dt
+        if ordered != nil && onFeet && action != .care {
+            serve()
+            return
+        }
+        needs.advance(dt, effort: action == .run || action == .jump ? 1.6 : 1)
         switch action {
         case .sleep: energy = min(1, energy + dt * 0.16)
         case .run, .jump, .rebound: energy = max(0, energy - dt * 0.032)
@@ -415,6 +464,9 @@ struct Cat {
         }
         stimulation = max(0, stimulation - dt * 0.062)
         switch action {
+        case .care: attend(dt)
+        case .request:
+            if elapsed >= duration { begin(.sniff, for: 1.45) }
         case .idle:
             if elapsed >= duration { decide() }
         case .focus:
@@ -422,7 +474,10 @@ struct Cat {
                 if let p = hunt { pursue(p) } else { begin(.idle, for: 0.38) }
             }
         case .reachUp, .catchLow, .swat:
-            if elapsed >= duration { begin(.idle, for: approach == nil ? 0.95 : 0.18) }
+            if elapsed >= duration {
+                needs.memory.learn(toyCue, reward: pawContact ? 0.94 : -0.34, energy: energy, irritation: stimulation)
+                begin(.idle, for: approach == nil ? 0.95 : 0.18)
+            }
         case .sniff:
             if elapsed >= duration {
                 if inspecting == ground && call == nil {
@@ -494,7 +549,8 @@ struct Cat {
                 begin(
                     afterTurn,
                     for: afterTurn == .jump
-                        ? flight + preparation : afterTurn == .swat ? 0.54 : afterTurn == .reachUp ? 1.19 : 0.68)
+                        ? flight + preparation
+                        : (afterTurn == .swat ? 0.54 : afterTurn == .reachUp ? 1.12 : 0.68) * gesture.rate)
             }
         case .jump:
             let t = clampValue(1 - (duration - elapsed) / flight, 0, 1)
@@ -511,7 +567,7 @@ struct Cat {
                 if ground != floor && !icons.contains(ground) {
                     drop()
                 } else {
-                    begin(.land, for: 0.265 + min(0.16, abs(dy) / 2600))
+                    begin(.land, for: 0.335 + min(0.15, abs(dy) / 2300))
                 }
             }
         case .land:
@@ -552,6 +608,8 @@ struct Cat {
     var frame: (String, CGFloat, CGFloat) {
         let t = clampValue(elapsed / max(0.001, duration), 0, 1)
         switch action {
+        case .request: return ("eager", t, dir)
+        case .care: return serving?.frame(elapsed, scale: scale, dir: dir) ?? ("idle", 0, dir)
         case .rebound:
             if elapsed < 0.13 { return ("launch", elapsed / 0.13, dir) }
             let f = clampValue((elapsed - 0.13) / flight, 0, 1)
@@ -560,9 +618,9 @@ struct Cat {
         case .catchLow: return ("catch", t, dir)
         case .rub, .focus, .stretch, .sniff, .nuzzle, .arch, .flick, .recoil, .belly: return (action.rawValue, t, dir)
         case .walk, .run, .stalk:
-            let stride: CGFloat = action == .run ? (dash ? 153 : 144) : action == .walk ? 60 : 54
-            return (action == .run && dash ? "sprint" : action.rawValue, normPhase(distance / (stride * scale)), dir)
-        case .turn: return ("turn", 1 - abs(2 * t - 1), t < 0.5 ? dir : -dir)
+            let clip = action == .run && dash ? "sprint" : action.rawValue
+            return (clip, normPhase(distance / (CGFloat(Gait.stride(clip)) * scale)), dir)
+        case .turn: return ("turn", t, dir)
         case .held:
             return elapsed < 0.30 ? ("lift", elapsed / 0.30, dir) : ("held", normPhase((elapsed - 0.30) / 1.4), dir)
         case .look: return ("look", attention, dir)

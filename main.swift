@@ -44,16 +44,46 @@ func ledges(_ windows: [CGRect], area: CGRect, height: CGFloat) -> [CGRect] {
 }
 
 // A stroke owns its whole drag, even if it leaves the silhouette or crosses the nape.
-enum TouchGesture {
-    case waiting, lifting, stroke, carry
-    mutating func move(x: CGFloat, y: CGFloat, after seconds: Double) {
-        if self == .waiting {
-            guard hypot(x, y) >= 3 else { return }
-            self = seconds >= 0.42 && y > abs(x) * 1.24 ? .lifting : .stroke
-        }
-        if self == .lifting {
-            if y < 1 || abs(x) > max(5, y * 0.82) { self = .stroke } else if y >= 16 { self = .carry }
-        }
+enum TouchGesture { case waiting, stroke, carry }
+
+final class ControlsPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override func resignKey() {
+        super.resignKey()
+        orderOut(nil)
+    }
+    override func cancelOperation(_ sender: Any?) { orderOut(nil) }
+    static let size = CGSize(width: 436, height: 570)
+    static func frame(under button: CGRect, screen: CGRect, visible: CGRect) -> CGRect {
+        let w = min(visible.width - 24, size.width)
+        let top = min(visible.maxY, button.minY, screen.maxY - 26) - 14
+        let height = min(top - visible.minY - 12, size.height)
+        let x = clampValue(button.midX - w / 2, visible.minX + 12, visible.maxX - 12 - w)
+        return CGRect(x: x.rounded(), y: top - height, width: w, height: height)
+    }
+    init() {
+        super.init(
+            contentRect: CGRect(origin: .zero, size: Self.size), styleMask: [.nonactivatingPanel, .borderless],
+            backing: .buffered, defer: false)
+        isReleasedWhenClosed = false
+        backgroundColor = .clear
+        isOpaque = false
+        hasShadow = true
+        level = .popUpMenu
+        collectionBehavior = [.transient, .moveToActiveSpace, .fullScreenAuxiliary]
+        hidesOnDeactivate = false
+        isMovableByWindowBackground = false
+        becomesKeyOnlyIfNeeded = false
+    }
+}
+
+enum CatSize {
+    static let small: CGFloat = 1, medium: CGFloat = 1.6, large: CGFloat = 2.25
+    static let all = [small, medium, large]
+    static func saved(_ defaults: UserDefaults) -> CGFloat {
+        let v = CGFloat(defaults.double(forKey: "Taille"))
+        if defaults.bool(forKey: "Tailles2027") && all.contains(v) { return v }
+        return v > 1 ? large : v > 0 && v < 1 ? small : medium
     }
 }
 
@@ -85,7 +115,9 @@ final class CatView: NSView {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         ctx.clear(bounds)
         ctx.saveGState()
-        ctx.scaleBy(x: bounds.width / 192, y: bounds.height / 144)
+        let scale = controller?.cat.scale ?? 1
+        ctx.translateBy(x: bounds.midX - 96 * scale, y: 12 * (CatSize.large - scale))
+        ctx.scaleBy(x: scale, y: scale)
         if dir < 0 {
             ctx.translateBy(x: 192, y: 0)
             ctx.scaleBy(x: -1, y: 1)
@@ -115,6 +147,10 @@ final class CatView: NSView {
         travel = 0
         gesture = .waiting
         touchSpot = controller?.cat.spot(p) ?? .back
+        if event.modifierFlags.contains(.option) {
+            gesture = .carry
+            controller?.holdTo(p)
+        }
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -124,7 +160,7 @@ final class CatView: NSView {
         travel += hypot(p.x - lastTouch.x, p.y - lastTouch.y) / scale
         self.lastTouch = p
         let wasStroking = stroking
-        gesture.move(x: (p.x - press.x) / scale, y: (p.y - press.y) / scale, after: event.timestamp - pressedAt)
+        if gesture == .waiting && hypot(p.x - press.x, p.y - press.y) > 2.4 * scale { gesture = .stroke }
         if gesture == .carry {
             c.holdTo(p)
         } else if stroking && (!wasStroking || (travel > 3.2 && containsBody(p))) {
@@ -140,7 +176,19 @@ final class CatView: NSView {
         if c.cat.action == .held { c.cat.drop(at: NSEvent.mouseLocation) } else if !stroking { c.pet(touchSpot) }
     }
     override func rightMouseDown(with event: NSEvent) {
-        controller?.menu(from: self)
+        let p = NSEvent.mouseLocation
+        press = p
+        gesture = .carry
+        controller?.holdTo(p)
+    }
+    override func rightMouseDragged(with event: NSEvent) {
+        guard gesture == .carry else { return }
+        controller?.holdTo(NSEvent.mouseLocation)
+    }
+    override func rightMouseUp(with event: NSEvent) {
+        press = nil
+        if let c = controller, c.cat.action == .held { c.cat.drop(at: NSEvent.mouseLocation) }
+        gesture = .waiting
     }
 }
 
@@ -184,7 +232,7 @@ final class PralineController: NSObject {
     var mouse = NSEvent.mouseLocation
     var pressed = false
     var blocked: [CGRect] = []
-    let popover = NSPopover()
+    let controls = ControlsPanel()
     let toyView = ToyView(frame: NSRect(x: 0, y: 0, width: 144, height: 144))
     let effect = Overlay(
         contentRect: NSRect(x: 0, y: 0, width: 144, height: 144), styleMask: [.borderless, .nonactivatingPanel],
@@ -239,8 +287,8 @@ final class PralineController: NSObject {
         panel.isReleasedWhenClosed = false
         item.button?.image = NSImage(systemSymbolName: "pawprint.fill", accessibilityDescription: "Praline")
         item.button?.toolTip = "Praline"
-        let size = UserDefaults.standard.double(forKey: "Taille")
-        cat.scale = size > 1 ? 1.6 : size > 0 && size < 1 ? 0.6 : 1
+        cat.scale = CatSize.saved(.standard)
+        cat.restoreDiary(view.art.coat.id)
         applyProfile()
         if CommandLine.arguments.contains("--bureau") { desktop.enabled = true }
         item.button?.target = self
@@ -262,15 +310,33 @@ final class PralineController: NSObject {
         schedule()
     }
 
-    var moods: [String: (CGFloat, CGFloat)] = [:]
+    let dish = Dish()
+    var nextSave = 0.0
+    var savedCount = -1
+    var previousServing: Treat?
+    func save() {
+        cat.saveDiary(view.art.coat.id, paused: paused)
+        savedCount = cat.needs.memory.count
+        nextSave = ProcessInfo.processInfo.systemUptime + 20
+    }
+    func offer(_ kind: Treat) {
+        guard !cat.busy else { return }
+        controls.orderOut(nil)
+        paused = false
+        cat.order(kind)
+        nextPlay = ProcessInfo.processInfo.systemUptime + 1
+        effect.orderOut(nil)
+        display()
+    }
     func changeCoat(_ next: Coat) {
-        let current = view.art.coat
-        moods[current.rawValue] = (cat.trust, cat.stimulation)
+        save()
+        if cat.busy {
+            cat.clearPlans()
+            if cat.action == .care { cat.begin(.idle, for: 0.72) }
+        }
         voice.stop()
         view.art.coat = next
-        let saved = moods[next.rawValue] ?? (0.3, 0)
-        cat.trust = saved.0
-        cat.stimulation = saved.1
+        cat.restoreDiary(next.id)
         applyProfile()
         display()
     }
@@ -295,8 +361,15 @@ final class PralineController: NSObject {
     }
 
     func display() {
+        dish.show(cat)
+        if previousServing != cat.serving?.kind {
+            previousServing = cat.serving?.kind
+            if previousServing == .food { voice.supper() }
+            if previousServing == .mint { voice.play(.nuzzle) }
+        }
         let (clip, phase, direction) = cat.frame
-        let aim = playTarget ?? (cat.action == .focus ? cat.hunt : nil) ?? NSEvent.mouseLocation
+        let aim =
+            cat.serving?.position ?? playTarget ?? (cat.action == .focus ? cat.hunt : nil) ?? NSEvent.mouseLocation
         let image = view.art.animate(
             cat, point: aim, rubbing: view.press != nil, now: ProcessInfo.processInfo.systemUptime)
         let shadow =
@@ -310,12 +383,17 @@ final class PralineController: NSObject {
                 x: lastDrag.x - cat.dir * grip.x * s + grabOffset.x * f * f,
                 y: lastDrag.y - grip.y * s + grabOffset.y * f * f)
         }
-        let origin = panelOrigin(pos: cat.pos, scale: s)
+        // Keep the transparent canvas stable while scaling around the foot line.
+        let canvas = CatSize.large
+        let origin = panelOrigin(pos: cat.pos, scale: canvas)
         let frame = CGRect(
             x: (origin.x * screen.backingScaleFactor).rounded() / screen.backingScaleFactor,
-            y: (origin.y * screen.backingScaleFactor).rounded() / screen.backingScaleFactor, width: (192 * s).rounded(),
-            height: (144 * s).rounded())
-        if panel.frame != frame { panel.setFrame(frame, display: false) }
+            y: (origin.y * screen.backingScaleFactor).rounded() / screen.backingScaleFactor, width: 192 * canvas,
+            height: 144 * canvas)
+        if panel.frame != frame {
+            panel.setFrame(frame, display: false)
+            view.frame = CGRect(origin: .zero, size: frame.size)
+        }
         if view.image !== image || view.dir != direction || view.contact != shadow {
             view.image = image
             view.dir = direction
@@ -342,7 +420,7 @@ final class PralineController: NSObject {
             else { continue }
             let r = CGRect(x: x, y: top - y - h, width: width, height: h)
             if w["kCGWindowLayer"] as? Int == 0 && h > 48 && width > 60 {
-                if r.intersects(screen.frame), !blocked.contains(where: { $0.intersects(screen.frame) }),
+                if r.intersects(screen.frame), frontWindow == nil,
                     w["kCGWindowOwnerPID"] as? Int32 == frontPID
                 {
                     frontWindow = r
@@ -408,6 +486,19 @@ final class PralineController: NSObject {
             }
         }
         if cat.action == .held || cat.action == .jump || cat.action == .rebound { return }
+        if cat.busy {
+            if cat.ground != cat.floor && !cat.icons.contains(cat.ground) { cat.drop() }
+            return
+        }
+        if let fresh = interior.surfaces.first(where: { cat.icons.contains($0) && cat.reachable($0) }),
+            cat.ground == cat.floor, interior.firstVisit, cat.approach == nil, cat.pending == nil,
+            view.press == nil, !controls.isVisible, !paused, [.idle, .walk, .run, .look].contains(cat.action)
+        {
+            interior.firstVisit = false
+            cat.clearPlans()
+            cat.reach(fresh)
+            return
+        }
         if let moved, cat.icons.contains(moved), moved != cat.ground, cat.reachable(moved),
             cat.icons.contains(cat.ground) || cat.ground == cat.floor
         {
@@ -448,8 +539,17 @@ final class PralineController: NSObject {
         {
             nextRead = now + 0.12
         }
+        let before = cat.action
         pressed = down
-        if !paused && view.press == nil && !popover.isShown {
+        if view.press != nil && view.gesture == .waiting && down && now - view.pressedAt > 0.14 {
+            view.gesture = .stroke
+            pet(view.touchSpot)
+        }
+        if view.press == nil && (controls.isVisible || paused) && now >= nextCheck {
+            refresh()
+            nextCheck = now + 0.8
+        }
+        if !paused && view.press == nil && (!controls.isVisible || cat.busy) {
             if now >= nextCheck {
                 refresh()
                 nextCheck = now + (down ? 0.15 : 0.44)
@@ -458,7 +558,7 @@ final class PralineController: NSObject {
                 scan()
                 nextRead = now + 15
             }
-            play(p, now: now, dt: dt, down: down)
+            if !cat.busy { play(p, now: now, dt: dt, down: down) }
             cat.update(dt)
         } else if !paused && view.stroking && view.press != nil && cat.action != .held {
             cat.update(dt)
@@ -466,14 +566,17 @@ final class PralineController: NSObject {
                 cat.elapsed = cat.duration * 0.68
             }
         } else if cat.action == .held {
+            lastDrag = p
             cat.elapsed += dt
-            if !down {
+            if NSEvent.pressedMouseButtons & 3 == 0 {
                 view.press = nil
                 cat.drop(at: p)
             }
         }
+        if before != .request && cat.action == .request { voice.supper() }
         mouse = p
-        if !paused && !popover.isShown { display() }
+        if !paused && (!controls.isVisible || cat.busy || dish.isVisible) { display() }
+        if now >= nextSave || cat.needs.memory.count != savedCount { save() }
         if view.press == nil && !down {
             let ignore = !view.containsBody(p)
             if panel.ignoresMouseEvents != ignore { panel.ignoresMouseEvents = ignore }
@@ -500,7 +603,7 @@ final class PralineController: NSObject {
 
     func pet(_ spot: Cat.Spot, force: CGFloat = 1) {
         let now = ProcessInfo.processInfo.systemUptime
-        guard !paused, cat.onFeet, cat.action != .recoil else { return }
+        guard !paused, cat.onFeet, !cat.busy, cat.action != .recoil else { return }
         let shifted =
             (spot == .head && cat.action == .arch) || (spot == .back && cat.action == .nuzzle)
             || (spot == .tail && cat.action != .flick) || (spot == .belly && cat.action != .belly)
@@ -540,6 +643,17 @@ final class PralineController: NSObject {
             toyView.lightTrail(from: lastToyPoint, to: p, dt: dt)
         }
         playTarget = toy == .none ? nil : p
+        let cue: Cue = toy == .yarn ? .yarn : toy == .feather ? .feather : toy == .laser ? .laser : .pointer
+        if ![.swat, .catchLow, .reachUp].contains(cat.action) {
+            cat.toyCue = cue
+        } else if let paw, cat.toyCue == cue, hypot(paw.x - p.x, paw.y - p.y) < 15 * cat.scale {
+            cat.pawContact = true
+        }
+        let enthusiasm = Double(
+            max(
+                0.38,
+                1 + 0.49 * cat.needs.memory.predict(cue, cat.energy, cat.stimulation)
+                    - 0.24 * (1 - min(cat.needs.food, cat.needs.water))))
         let toyActive = toy == .yarn || (toy != .none && (cursor != mouse || p != lastToyPoint))
         let moving = (toy == .none ? p != mouse && !down : toyActive) && screen.frame.contains(p)
         let dx = p.x - cat.pos.x
@@ -570,11 +684,11 @@ final class PralineController: NSObject {
                 || (distance < 220 && distance > 90 && now > nextChase && Int.random(in: 0..<42) == 0)
             {
                 cat.respond(to: p)
-                nextPlay = now + (toy == .none ? 2.4 : (toy == .yarn ? 1.05 : 0.80) / cat.playfulness)
-                nextChase = now + Double.random(in: 13...28) / cat.playfulness
+                nextPlay = now + (toy == .none ? 2.4 : (toy == .yarn ? 1.05 : 0.80) / (cat.playfulness * enthusiasm))
+                nextChase = now + Double.random(in: 13...28) / (cat.playfulness * enthusiasm)
             } else if distance < 106 && dy > -14 * cat.scale && dy < 101 * cat.scale && abs(dx) > 17 * cat.scale {
                 if cat.action == .look || distance < 55 { cat.strike(p) } else { cat.respond(to: p) }
-                nextPlay = now + Double.random(in: 1.9...3.1)
+                nextPlay = now + Double.random(in: 1.9...3.1) / enthusiasm
             } else if distance < 173 && abs(dy) > 5 && cat.action != .run {
                 attentionTarget = clampValue((dy / cat.scale + 10) / 130, 0, 1)
                 if cat.action == .look {
@@ -604,22 +718,37 @@ final class PralineController: NSObject {
         }
     }
     var lastCall = CGPoint.zero
-    @objc func menuFromBar() { if let button = item.button { menu(from: button) } }
-    func menu(from host: NSView) {
-        if popover.isShown {
-            popover.performClose(nil)
+    @objc func menuFromBar() {
+        if controls.isVisible {
+            controls.orderOut(nil)
             return
         }
+        guard let button = item.button, let bar = button.window, let target = bar.screen else { return }
+        let anchor = bar.convertToScreen(button.convert(button.bounds, to: nil))
         effect.orderOut(nil)
-        popover.behavior = .transient
-        popover.contentViewController = NSHostingController(rootView: Controls(self))
-        let edge: NSRectEdge = host !== view ? .minY : cat.pos.y < screen.frame.midY ? .maxY : .minY
-        popover.show(relativeTo: host.bounds, of: host, preferredEdge: edge)
+        let frame = ControlsPanel.frame(under: anchor, screen: target.frame, visible: target.visibleFrame)
+        let ratio = min(1, frame.height / ControlsPanel.size.height, frame.width / ControlsPanel.size.width)
+        let body = Controls(self).scaleEffect(ratio, anchor: .top).frame(
+            width: frame.width, height: frame.height, alignment: .top)
+        let content = NSHostingView(rootView: body)
+        content.sizingOptions = []
+        controls.contentView = content
+        controls.setFrame(frame, display: true)
+        controls.makeKeyAndOrderFront(nil)
     }
     func resize(_ value: Int) {
+        if cat.action == .care {
+            cat.clearPlans()
+            cat.begin(.idle, for: 0.74)
+        }
         cat.scale = CGFloat(value) / 100
         UserDefaults.standard.set(cat.scale, forKey: "Taille")
-        if cat.onFeet { cat.pos.x = cat.safeX(cat.pos.x, on: cat.ground) }
+        UserDefaults.standard.set(true, forKey: "Tailles2027")
+        if cat.onFeet && cat.ground != cat.floor && cat.pos.y + cat.scale * 93 > cat.ceiling { cat.drop() }
+        if cat.onFeet {
+            cat.pos.x = cat.safeX(cat.pos.x, on: cat.ground)
+            if [.walk, .stalk, .run].contains(cat.action) { cat.target.x = cat.safeX(cat.target.x, on: cat.ground) }
+        }
         refresh()
         if toy == .yarn { yarn = Yarn(cat: cat) }
         view.needsDisplay = true
@@ -632,10 +761,12 @@ final class PralineController: NSObject {
         updateIcons(nil)
     }
     func recall() {
-        popover.performClose(nil)
+        controls.orderOut(nil)
         screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? screen
         let scale = cat.scale
+        save()
         cat = Cat(Self.dock(screen), ceiling: screen.visibleFrame.maxY)
+        cat.restoreDiary(view.art.coat.id)
         cat.scale = scale
         applyProfile()
         paused = false
@@ -650,6 +781,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller?.menuFromBar()
         return true
     }
+    func applicationWillTerminate(_ notification: Notification) { controller?.save() }
     func applicationDidFinishLaunching(_ notification: Notification) {
         controller = PralineController()
     }
@@ -700,10 +832,10 @@ func runTests() {
     }
     c.pos.x = 475
     c.leap(to: rows[0], x: 260)
-    advance(2)
+    for _ in 0..<180 where c.ground != rows[0] { advance(1 / 60) }
     check(c.ground == rows[0] && c.dir == -1, "demi-tour et saut sur une rangée")
     c.reach(rows[1])
-    advance(2)
+    for _ in 0..<210 where c.ground != rows[1] { advance(1 / 60) }
     check(c.ground == rows[1], "rejoindre un dossier déplacé")
     c.pos = CGPoint(x: 244, y: 585)
     c.begin(.held)
@@ -734,7 +866,7 @@ func runTests() {
     advance(0.35)
     check(c.pos.y == dock.maxY, "pas de saut immédiat")
     var seen = Set<Action>()
-    for _ in 0..<260 {
+    for _ in 0..<360 {
         seen.insert(c.action)
         c.update(1 / 60)
     }
@@ -750,19 +882,13 @@ func runTests() {
         role: "AXImage", frame: CGRect(x: 230, y: 130, width: 255, height: 250),
         clip: CGRect(x: 80, y: 150, width: 550, height: 400))
     check(hidden.surface(top: 1107, area: full, height: 94) == nil, "rebord hors défilement")
-    for scale in [0.6, 1, 1.6] {
-        var neck = TouchGesture.waiting
-        neck.move(x: 0, y: 4, after: 0.1)
-        neck.move(x: 0, y: 38, after: 0.9)
-        check(neck == .stroke, "une caresse verticale au cou reste une caresse")
-        var lift = TouchGesture.waiting
-        lift.move(x: 1, y: 1, after: 0.34)
-        lift.move(x: 1, y: 6, after: 0.46)
-        lift.move(x: 2, y: 18, after: 0.51)
-        check(lift == .carry, "prendre après un maintien immobile")
-        var down = TouchGesture.waiting
-        down.move(x: 0, y: -27, after: 0.74)
-        check(down == .stroke, "caresse descendante")
+    for scale in CatSize.all {
+        for x: CGFloat in [5, 810, 1695] {
+            let frame = ControlsPanel.frame(
+                under: CGRect(x: x, y: 1073, width: 26, height: 34), screen: full, visible: visible)
+            check(
+                visible.contains(frame) && frame.maxY <= 1059 && frame.height == 570, "menu entièrement sous la barre")
+        }
         var pet = Cat(CGRect(x: 0, y: 0, width: 1710, height: 0), ceiling: 1073)
         pet.scale = scale
         pet.icons = [ledge]
@@ -793,7 +919,7 @@ func runTests() {
             var peak: CGFloat = 0
             var previous = abs(sprinter.pos.x - edge)
             var reversals = 0
-            for _ in 0..<150 {
+            for _ in 0..<Int(ceil((1.1 + sqrt(8 * 87 * scale / gravityValue)) * 90)) {
                 sprinter.update(1 / 90)
                 let gap = abs(sprinter.pos.x - edge)
                 if sprinter.action == .rebound {
@@ -863,6 +989,126 @@ func runTests() {
             let path = Bundle.main.url(
                 forResource: kind + "-" + String(i), withExtension: "png", subdirectory: "Jouets")
             check(path != nil, "présence de chaque vue des jouets")
+        }
+    }
+    var sequence = Cat(dock)
+    var memory = [Gesture]()
+    for _ in 0..<90 {
+        sequence.strike(CGPoint(x: sequence.pos.x + 45, y: sequence.pos.y + 45))
+        check(!memory.suffix(3).contains(sequence.gesture), "aucun geste identique parmi les trois derniers")
+        memory.append(sequence.gesture)
+    }
+    var shortJump = Cat(dock)
+    var highJump = Cat(dock)
+    shortJump.leap(to: dock, x: dock.midX + 47)
+    highJump.leap(to: CGRect(x: 415, y: 334, width: 410, height: 1), x: dock.midX + 137)
+    check(shortJump.preparation < highJump.preparation, "prise d’élan selon la hauteur et la distance")
+    highJump.update(highJump.preparation * 0.62)
+    check(highJump.frame.0 == "launch" && highJump.pos.y == dock.maxY, "appuis durant la flexion")
+    for short in [true, false] {
+        let view = Projection(0.29)
+        for name in ["walk", "stalk", "run", "sprint"] {
+            let contact: Float = name == "walk" || name == "stalk" ? 0.215 : 0.87
+            var plant: SIMD2<Float>?
+            for frame in 0...12 {
+                let t = contact + Float(frame) / 80
+                let phase = t - floor(t)
+                var pose = matrices(posture(name, phase, short), short)
+                Gait.place(&pose, name, phase, short, 0.29, 1)
+                let (index, pad) = Gait.pads(short)[3]
+                let at = view.xy(pose[index] * pad) + SIMD2(t * Gait.stride(name), 0)
+                if let plant { check(simd_distance(plant, at) < 0.02, "patte immobile durant un appui " + name) }
+                plant = at
+            }
+        }
+        for variant in Gesture.allCases {
+            for name in ["swat", "reach", "catch", "recoil"] {
+                var player = Animator()
+                var peak: Float = 0
+                var last: Float = 0
+                for frame in 0...60 {
+                    let f = Float(frame) / 60
+                    let m = player.sample(
+                        name, phase: f, short: short, point: [48, 43], rubbing: false, now: Double(frame) / 60,
+                        gesture: variant)!
+                    var b = matrices(m.pose, short)
+                    m.placePaw(&b, short: short, angle: 0.29)
+                    check(b[26].columns.3.x.isFinite, "articulation au poignet")
+                    peak = max(peak, m.extent)
+                    last = m.extent
+                }
+                check(peak > 0.94 && last < 0.01, "frappe puis retour de la patte")
+            }
+        }
+    }
+    var asking = Cat(dock)
+    asking.needs.water = 0.12
+    asking.life = 30
+    asking.decide()
+    check(asking.action == .request && asking.nextRequest > 400, "demande occasionnelle si la soif augmente")
+    var familiar = Cat(dock)
+    let baseline = familiar
+    familiar.order(.food)
+    check(
+        familiar.serving != nil && familiar.needs.food == baseline.needs.food,
+        "pas de satiété avant la première bouchée")
+    for _ in 0..<450 where familiar.busy { familiar.update(1 / 60) }
+    check(!familiar.busy && familiar.needs.food > 0.98 && familiar.needs.water < 0.65, "repas complet")
+    familiar.order(.water)
+    for _ in 0..<450 where familiar.busy { familiar.update(1 / 60) }
+    check(familiar.needs.water > 0.98 && familiar.needs.memory.count == 2, "eau et repas séparés")
+    familiar.order(.mint)
+    for _ in 0..<780 where familiar.busy { familiar.update(1 / 60) }
+    familiar.order(.mint)
+    check(!familiar.busy && familiar.needs.cooldown > 0, "pause après la cataire")
+    var interrupted = Cat(dock)
+    interrupted.order(.food)
+    interrupted.update(0.2)
+    interrupted.clearPlans()
+    interrupted.begin(.held)
+    check(interrupted.needs.food <= 0.55 && interrupted.needs.memory.count == 0, "repas interrompu")
+    var learns = Cat(dock)
+    for _ in 0..<7 {
+        learns.stroke(.head, force: 0.6)
+        learns.stimulation = 0
+        learns.begin(.idle, for: 1)
+    }
+    let suite = "test.praline." + UUID().uuidString
+    let store = UserDefaults(suiteName: suite)!
+    defer { store.removePersistentDomain(forName: suite) }
+    learns.saveDiary("Roux", paused: false, at: 1, store: store)
+    var trained = Cat(dock)
+    var unknown = Cat(dock)
+    trained.restoreDiary("Roux", at: 901, store: store)
+    unknown.restoreDiary("Maine", at: 901, store: store)
+    check(
+        trained.needs.water < learns.needs.water && trained.needs.memory.count == 7 && unknown.needs.memory.count == 0,
+        "mémoire individuelle et temps hors ligne")
+    trained.trust = unknown.trust
+    trained.energy = unknown.energy
+    trained.stroke(.head)
+    unknown.stroke(.head)
+    check(
+        trained.duration > unknown.duration + 0.12 && trained.stimulation < unknown.stimulation,
+        "même geste, réaction apprise après redémarrage")
+    print("Caresse avant et après apprentissage", unknown.duration, trained.duration)
+    var chase = Cat(dock)
+    let target = CGPoint(x: chase.pos.x + 45, y: chase.pos.y + 45)
+    chase.respond(to: target)
+    let slow = chase.duration
+    for _ in 0..<5 {
+        chase.strike(target)
+        chase.pawContact = true
+        chase.update(chase.duration + 0.01)
+    }
+    chase.respond(to: target)
+    check(chase.needs.memory.contacts == 5 && chase.duration < slow, "la réussite encourage la poursuite")
+    for kind in Treat.allCases {
+        for i in 0..<(kind == .mint ? 1 : 13) {
+            check(
+                Bundle.main.url(
+                    forResource: kind.rawValue + "-" + String(i), withExtension: "png", subdirectory: "Jouets") != nil,
+                "gamelles et cataire")
         }
     }
     var motion = Animator()

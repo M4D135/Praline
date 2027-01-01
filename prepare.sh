@@ -18,5 +18,10 @@ fetch_model work/domestic.glb 1f6af2bf9d0cb49765c7fd681f9d94cef0f014ddb1a000a2cb
 if [[ ! -f work/domestic.indices || ! -f work/domestic.verts || ! -f work/domestic.jpg || Rig.py -nt work/domestic.indices || Sculpt.py -nt work/domestic.indices ]]; then
     uv run --no-project --python 3.13 --with bpy==5.3.1 --with numpy==2.6.0 python Rig.py
 fi
+if [[ ! -e work/Studio/.ready || Morphology.tsv -nt work/Studio/.ready || Atelier.py -nt work/Studio/.ready || work/domestic.indices -nt work/Studio/.ready ]] ||
+    ! awk '{print "work/Studio/"$1".form"}' Morphology.tsv | while read -r part; do [[ -s "$part" ]] || exit 1; done; then
+    uv run --no-project --python 3.13 --with bpy==5.3.1 --with numpy==2.6.0 python Atelier.py
+    touch work/Studio/.ready
+fi
 cargo rustc --locked --manifest-path "$ferro/Cargo.toml" --target-dir "$PWD/.build/ferro" \
     -p ferro-rendu --lib --crate-type staticlib

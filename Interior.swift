@@ -31,6 +31,16 @@ struct InteriorEdge {
 
 final class Interior {
     private var reading = false
+    var firstVisit = true
+    private var misses = 0
+    private var wasTrusted = false
+    private var previousArea: CGRect?
+    private var previousHeight: CGFloat = 0
+    private func report(_ value: Int) {
+        // Only a count for local diagnostics. No names, frames, or other app data.
+        let d = UserDefaults.standard
+        if d.object(forKey: "AppuisAX") as? Int != value { d.set(value, forKey: "AppuisAX") }
+    }
     private var last = -Double.infinity
     private var pid: pid_t?
     private var front: CGRect?
@@ -46,18 +56,28 @@ final class Interior {
 
     func refresh(window: CGRect?, area: CGRect, height: CGFloat, active: Bool, changed: @escaping () -> Void) {
         let current = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        if current != pid || window != front {
+        let trusted = AXIsProcessTrusted()
+        if current != pid || window != front || trusted != wasTrusted || height != previousHeight
+            || previousArea != area
+        {
+            wasTrusted = trusted
+            previousHeight = height
+            previousArea = area
+            misses = 0
+            firstVisit = true
             surfaces.removeAll()
             pid = current
             front = window
             last = -Double.infinity
         }
-        guard active, enabled, let current, let window, current != getpid(), AXIsProcessTrusted() else {
+        guard active, enabled, let current, let window, current != getpid(), trusted else {
+            report(!enabled || !active ? -2 : !trusted ? -1 : 0)
+            firstVisit = true
             surfaces.removeAll()
             return
         }
         let now = ProcessInfo.processInfo.systemUptime
-        guard !reading, now - last > 0.85 else { return }
+        guard !reading, now - last > (surfaces.isEmpty ? 0.62 : 0.88) else { return }
         last = now
         reading = true
         let top = NSScreen.screens.first?.frame.maxY ?? area.maxY
@@ -70,8 +90,16 @@ final class Interior {
                 self.reading = false
                 guard self.enabled, current == self.pid, self.front == window,
                     NSWorkspace.shared.frontmostApplication?.processIdentifier == current,
-                    self.surfaces != filtered
+                    self.previousArea == area, self.previousHeight == height, AXIsProcessTrusted()
                 else { return }
+                if filtered.isEmpty && !self.surfaces.isEmpty && self.misses == 0 {
+                    self.misses = 1
+                    return
+                }
+                self.misses = 0
+                self.report(filtered.count)
+                guard self.surfaces != filtered else { return }
+                if self.surfaces.isEmpty { self.firstVisit = true }
                 self.surfaces = filtered
                 changed()
             }
@@ -135,8 +163,8 @@ final class Interior {
         {
             inspect(focus as! AXUIElement)
         }
-        for y in [0.93, 0.86, 0.69, 0.49, 0.28, 0.15, 0.78, 0.58, 0.37] {
-            for x in [0.58, 0.81, 0.17, 0.39] {
+        for y in [0.94, 0.88, 0.78, 0.66, 0.49, 0.31, 0.17, 0.57, 0.39, 0.83, 0.72, 0.22] {
+            for x in [0.58, 0.81, 0.17, 0.39, 0.67, 0.27] {
                 guard ProcessInfo.processInfo.systemUptime < end, seen.count < 180 else { return result }
                 var hit: AXUIElement?
                 if AXUIElementCopyElementAtPosition(

@@ -42,9 +42,13 @@ final class Art {
         let (clip, phase, direction) = cat.frame
         let relative = SIMD2<Float>(
             Float((point.x - cat.pos.x) * direction / cat.scale), Float((point.y - cat.pos.y) / cat.scale))
+        let dx = abs(cat.target.x - cat.start.x)
+        let dy = cat.target.y - cat.start.y
+        let slope = Float(atan2(dy, max(88 * cat.scale, dx)))
+        let spring = Float(min(1, (cat.height + abs(dy)) / (240 * cat.scale)))
         if let motion = animator.sample(
             clip, phase: Float(phase), short: !coat.long, point: relative, rubbing: rubbing, now: now,
-            doubleTap: cat.strikes % 3 == 0)
+            gesture: cat.gesture, slope: slope, spring: spring)
         {
             let frame = render(clip, Float(phase), style: coat, motion: motion) { tip in
                 self.paw = CGPoint(x: cat.pos.x + direction * tip.x * cat.scale, y: cat.pos.y + tip.y * cat.scale)

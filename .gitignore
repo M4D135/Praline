@@ -4,3 +4,6 @@ work/
 *.app/
 *.glb
 __pycache__/
+
+Windows/bin/
+Windows/obj/

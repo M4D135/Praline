@@ -10,6 +10,7 @@ enum Toy: String, CaseIterable {
 struct Controls: View {
     let owner: PralineController
     @State private var choosing = false
+    @State var settings = false
     @State var inside: Bool
     @State var sound: Bool
     @State var coat: Coat
@@ -21,7 +22,7 @@ struct Controls: View {
 
     init(_ c: PralineController) {
         owner = c
-        _inside = State(initialValue: c.interior.enabled && AXIsProcessTrusted())
+        _inside = State(initialValue: c.interior.enabled)
         _sound = State(initialValue: c.voice.enabled)
         _coat = State(initialValue: c.view.art.coat)
         _icons = State(initialValue: c.desktop.enabled)
@@ -31,19 +32,41 @@ struct Controls: View {
         _paused = State(initialValue: c.paused)
     }
 
+    private func setting(_ label: String, _ enabled: Binding<Bool>, _ symbol: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol).frame(width: 19).foregroundStyle(.secondary)
+            Text(label)
+            Spacer()
+            Toggle(label, isOn: enabled).labelsHidden()
+        }
+        .frame(minHeight: 25)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
             HStack {
-                Label("Praline", systemImage: "pawprint.fill").font(.title2.bold())
+                Label("Praline", systemImage: "pawprint.fill").font(.title2.bold()).foregroundStyle(.primary)
                 Spacer()
                 Button(paused ? "Reprendre" : "Pause", systemImage: paused ? "play.fill" : "pause.fill") {
                     paused.toggle()
                     owner.paused = paused
+                    owner.save()
                     if paused {
                         owner.effect.orderOut(nil)
                         owner.voice.stop()
                     }
                 }
+                Button {
+                    owner.controls.orderOut(nil)
+                } label: {
+                    Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(.secondary)
+                }.buttonStyle(.plain).accessibilityLabel("Fermer")
+            }
+            if !choosing {
+                Picker("Vue", selection: $settings) {
+                    Text("Mon chat").tag(false)
+                    Text("Réglages").tag(true)
+                }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: .infinity)
             }
             if choosing {
                 Catalogue(coat: coat) { next in
@@ -54,51 +77,82 @@ struct Controls: View {
                     choosing = false
                 }
             } else {
-                Button {
-                    choosing = true
-                } label: {
-                    HStack(spacing: 8) {
-                        Portrait(kind: coat, width: 146)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(coat.title).font(.headline).fixedSize(horizontal: false, vertical: true)
-                            Text(coat.traits.rawValue).font(.callout).foregroundStyle(.secondary)
-                            Label("Choisir un chat", systemImage: "square.grid.2x2").foregroundStyle(Color.accentColor)
+                if !settings {
+                    Button {
+                        choosing = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            Portrait(kind: coat, width: 146)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(coat.title).font(.headline).fixedSize(horizontal: false, vertical: true)
+                                Text(coat.traits.rawValue).font(.callout).foregroundStyle(.secondary)
+                                Label("Choisir un chat", systemImage: "square.grid.2x2").foregroundStyle(
+                                    Color.accentColor
+                                )
                                 .font(.callout.weight(.medium)).padding(.top, 3)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").foregroundStyle(.secondary).padding(.trailing, 12)
+                        }.frame(maxWidth: .infinity, minHeight: 106).background(
+                            .primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 16))
+                    }.buttonStyle(.plain)
+                    TimelineView(.periodic(from: .now, by: 0.4)) { _ in
+                        CareView(owner: owner, cat: owner.cat)
+                    }
+                } else {
+                    Picker("Taille", selection: $size) {
+                        Text("Petit").tag(100)
+                        Text("Moyen").tag(160)
+                        Text("Grand").tag(225)
+                    }.pickerStyle(.segmented).onChange(of: size) { _, value in owner.resize(value) }
+                    Divider()
+                    setting("Icônes du Bureau", $icons, "square.grid.2x2")
+                        .onChange(of: icons) { _, value in owner.setIcons(value) }
+                    setting("Rebords des fenêtres", $windows, "macwindow")
+                        .onChange(of: windows) { _, value in owner.windowsEnabled = value }
+                    setting("Explorer les éléments des apps", $inside, "rectangle.on.rectangle")
+                        .disabled(!windows).onChange(of: inside) {
+                            _, value in
+                            owner.interior.enabled = value
+                            if value && !AXIsProcessTrusted() { owner.interior.request() }
+                            owner.refresh()
                         }
-                        Spacer()
-                        Image(systemName: "chevron.right").foregroundStyle(.secondary).padding(.trailing, 12)
-                    }.frame(maxWidth: .infinity, minHeight: 106).background(
-                        .primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 16))
-                }.buttonStyle(.plain)
-                Picker("Taille", selection: $size) {
-                    Text("Petit").tag(60)
-                    Text("Moyen").tag(100)
-                    Text("Grand").tag(160)
-                }.pickerStyle(.segmented).onChange(of: size) { _, value in owner.resize(value) }
-                Divider()
-                Toggle("Sauter sur les icônes du Bureau", isOn: $icons).frame(maxWidth: .infinity, alignment: .leading)
-                    .onChange(of: icons) { _, value in owner.setIcons(value) }
-                Toggle("Sauter sur les rebords des fenêtres", isOn: $windows).frame(
-                    maxWidth: .infinity, alignment: .leading
-                )
-                .onChange(of: windows) { _, value in owner.windowsEnabled = value }
-                Toggle("Explorer les éléments des apps", isOn: $inside).disabled(!windows).onChange(of: inside) {
-                    _, value in
-                    owner.interior.enabled = value
-                    if value && !AXIsProcessTrusted() { owner.interior.request() }
-                    owner.refresh()
+                    if inside && windows {
+                        TimelineView(.periodic(from: .now, by: 1)) { _ in
+                            if AXIsProcessTrusted() {
+                                let count = owner.interior.surfaces.count
+                                Text(
+                                    count == 0
+                                        ? "Accès autorisé · Aucun rebord repéré"
+                                        : count == 1
+                                            ? "Accès autorisé · 1 rebord repéré"
+                                            : "Accès autorisé · \(count) rebords repérés"
+                                )
+                                .font(.callout).foregroundStyle(.secondary)
+                            } else {
+                                Button("Autoriser Praline dans Accessibilité…") {
+                                    owner.controls.orderOut(nil)
+                                    owner.interior.request()
+                                }.buttonStyle(
+                                    .link)
+                            }
+                        }
+                    }
+                    setting("Sons du chat", $sound, "speaker.wave.2").onChange(of: sound) { _, value in
+                        owner.voice.enabled = value
+                    }
+                    Divider()
+                    Picker("Jouets", selection: $toy) {
+                        ForEach(Toy.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }.pickerStyle(.segmented).onChange(of: toy) { _, value in owner.toy = value }
+                    VStack(alignment: .leading, spacing: 5) {
+                        Label("Clic gauche pour le caresser", systemImage: "hand.raised")
+                        Label("Clic droit maintenu pour le porter", systemImage: "hand.draw")
+                        Label("Deux allers-retours pour l’appeler", systemImage: "cursorarrow.motionlines")
+                    }
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
-                Toggle("Ronronnements et feulements", isOn: $sound).onChange(of: sound) { _, value in
-                    owner.voice.enabled = value
-                }
-                Picker("Jouets", selection: $toy) {
-                    ForEach(Toy.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented).onChange(of: toy) { _, value in owner.toy = value }
-                Label(
-                    "Deux allers-retours pour l’appeler. Glisse pour le caresser. Pour le porter, maintiens le clic une demi-seconde sans bouger, puis monte.",
-                    systemImage: "cursorarrow.motionlines"
-                )
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
                 Divider()
                 HStack {
                     Button("Rappeler au Dock", systemImage: "arrow.down.to.line") { owner.recall() }
@@ -107,7 +161,10 @@ struct Controls: View {
                 }
             }
         }
-        .toggleStyle(.switch).controlSize(.regular).padding(20).frame(width: 422, height: 564, alignment: .top)
+        .toggleStyle(.switch).controlSize(.regular).padding(22).frame(width: 436, height: 570, alignment: .top)
+        .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 22))
+        .overlay(RoundedRectangle(cornerRadius: 22).stroke(.primary.opacity(0.13), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 22))
     }
 }
 
@@ -345,6 +402,93 @@ final class ToyView: NSView {
             prop("plume", wing, r)
             NSColor(calibratedRed: 0.9, green: 0.59, blue: 0.2, alpha: 1).setFill()
             NSBezierPath(ovalIn: CGRect(x: foot.x - 2.2, y: foot.y - 2.2, width: 4.4, height: 4.4)).fill()
+        }
+    }
+}
+
+private struct CareView: View {
+    let owner: PralineController
+    let cat: Cat
+    private func meter(_ name: String, _ value: CGFloat, _ color: Color) -> some View {
+        VStack(spacing: 4) {
+            HStack {
+                Text(name)
+                Spacer()
+                Text(value, format: .percent.precision(.fractionLength(0))).monospacedDigit().foregroundStyle(
+                    .secondary)
+            }
+            GeometryReader { proxy in
+                Capsule().fill(.primary.opacity(0.07)).overlay(alignment: .leading) {
+                    Capsule().fill(value < 0.20 ? Color.red : color).frame(width: proxy.size.width * value)
+                }
+            }.frame(height: 6).accessibilityLabel(name).accessibilityValue(Text(value, format: .percent))
+        }.font(.callout)
+    }
+    private func serve(_ kind: Treat, _ name: String, _ symbol: String, _ color: Color) -> some View {
+        let wait = kind == .mint && cat.needs.cooldown > 0
+        let full = (kind == .food && cat.needs.food > 0.996) || (kind == .water && cat.needs.water > 0.996)
+        return Button {
+            owner.offer(kind)
+        } label: {
+            VStack(spacing: 5) {
+                Image(systemName: symbol).font(.system(size: 19, weight: .medium)).foregroundStyle(color)
+                Text(
+                    wait
+                        ? String(Int(ceil(cat.needs.cooldown))) + " s"
+                        : full ? (kind == .food ? "Rassasié" : "Désaltéré") : name
+                )
+                .font(.callout.weight(.medium))
+            }.frame(maxWidth: .infinity, minHeight: 56).background(
+                color.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+        }.buttonStyle(.plain).disabled(wait || full || cat.busy).help(kind == .mint ? "Herbe-aux-chats" : name)
+    }
+    var body: some View {
+        let n = cat.needs
+        let m = n.memory
+        VStack(alignment: .leading, spacing: 11) {
+            HStack {
+                Text("Humeur").font(.headline)
+                Spacer()
+                Text(cat.mood).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 22) {
+                meter("Satiété", n.food, .orange)
+                meter("Hydratation", n.water, .blue)
+            }
+            HStack(spacing: 22) {
+                meter("Énergie", cat.energy, .green)
+                meter("Confiance", cat.trust, .purple)
+            }
+            HStack(spacing: 8) {
+                serve(.food, "Nourrir", "fork.knife", .orange)
+                serve(.water, "Faire boire", "drop.fill", .blue)
+                serve(.mint, "Cataire", "leaf.fill", .green)
+            }
+            Divider()
+            HStack {
+                Label("Mémoire", systemImage: "brain.head.profile").font(.headline)
+                Spacer()
+                Text(m.count == 1 ? "1 expérience" : "\(m.count) expériences").monospacedDigit().foregroundStyle(
+                    .secondary)
+            }
+            VStack(alignment: .leading, spacing: 5) {
+                if let cue = m.strongest, let last = m.last {
+                    let liked = m.affinity(cue) >= 0
+                    Text((liked ? "Il apprécie " : "Il évite ") + cue.name).fontWeight(.medium)
+                    let gain = Int((m.change * 100).rounded())
+                    Text(
+                        last.name.prefix(1).uppercased() + String(last.name.dropFirst()) + "  " + (gain > 0 ? "+" : "")
+                            + "\(gain) pts d’affinité"
+                    )
+                    .foregroundStyle(.secondary)
+                    if m.attempts > 0 {
+                        Text("Cibles touchées   \(m.contacts) sur \(m.attempts)").foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text("Il apprend à te connaître.").fontWeight(.medium)
+                    Text("Essaie une caresse ou propose-lui un jeu.").foregroundStyle(.secondary)
+                }
+            }.font(.callout)
         }
     }
 }

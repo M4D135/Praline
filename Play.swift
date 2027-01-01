@@ -155,11 +155,19 @@ final class Voice {
         }
         return NSSound(contentsOf: url, byReference: false)
     }
+    lazy var meow = cue("Miaou")
+    func supper() {
+        if enabled {
+            meow?.volume = 0.36
+            meow?.play()
+        }
+    }
     lazy var purr = cue("Ronron")
     lazy var hiss = cue("Feulement")
     func stop() {
         purr?.stop()
         hiss?.stop()
+        meow?.stop()
     }
     func play(_ action: Action) {
         guard enabled else { return }
