@@ -35,6 +35,14 @@ pub fn pads(short: bool) -> [(usize, Vec3); 4] {
     }
 }
 
+pub(super) fn carpus(short: bool, x: f32) -> Vec3 {
+    if short {
+        Vec3::new(x, 0.057, 0.364)
+    } else {
+        Vec3::new(x, 0.045, 0.319)
+    }
+}
+
 fn shift(m: &mut [f32], j: usize, d: Vec3) {
     put(m, j, Mat4::from_translation(d) * mat(m, j))
 }
@@ -100,9 +108,9 @@ fn gallop(t: f32, i: usize) -> (f32, f32, f32) {
     // Push back during the first half of recovery, fold under the
     // abdomen in the second. The forelimbs reverse that sequence.
     let sweep = if i < 2 {
-        -0.065 - 0.301 * (PI * swing).cos()
+        -0.058 - 0.254 * (PI * swing).cos()
     } else {
-        0.121 - 0.211 * (PI * swing).cos()
+        0.111 - 0.201 * (PI * swing).cos()
     };
     (
         duty * 0.5 - u + smooth(swing) + lift * sweep,
@@ -122,11 +130,16 @@ fn joint(root: Vec3, distal: Vec3, a: f32, b: f32, bend: f32) -> (Vec3, Vec3) {
     let axis = d.normalize();
     // Ease into full extension. Hard-clamping reach makes the hinge
     // snap straight on the last frames before landing.
-    let limit = (a + b) * 0.997;
-    let knee = 0.030;
-    let deficit = (limit - d.length()).clamp(-knee, knee);
-    let span = d.length().min(limit - knee).max((a - b).abs() + 0.001) + knee
-        - (deficit + knee).powi(2) / (4. * knee);
+    let span = if bend < 0. {
+        // The three-link hind chain already resolved its reach at the hock.
+        d.length()
+    } else {
+        let limit = (a + b) * 0.99;
+        let knee = 0.039;
+        let deficit = (limit - d.length()).clamp(-knee, knee);
+        d.length().min(limit - knee).max((a - b).abs() + 0.001) + knee
+            - (deficit + knee).powi(2) / (4. * knee)
+    };
     let start = distal - axis * span;
     let along = (a * a + span * span - b * b) / (2. * span);
     let side = Vec3::X.cross(axis).normalize();
@@ -136,12 +149,9 @@ fn joint(root: Vec3, distal: Vec3, a: f32, b: f32, bend: f32) -> (Vec3, Vec3) {
     )
 }
 
-// The knee bends forward and the hock trails behind it. The two sides
-// have different rest offsets on the scanned meshes.
-fn hind(m: &mut [f32], short: bool, j: usize, pad: Vec3, paw: Vec3, roll: f32) {
-    let sign = pad.x.signum();
+pub(super) fn hind_landmarks(short: bool, sign: f32) -> (Vec3, Vec3, Vec3) {
     let x = sign * 0.071;
-    let (hip, knee, heel) = if short {
+    if short {
         (
             Vec3::new(x, 0.35, -0.05),
             Vec3::new(x, 0.217, 0.025),
@@ -153,9 +163,49 @@ fn hind(m: &mut [f32], short: bool, j: usize, pad: Vec3, paw: Vec3, roll: f32) {
             Vec3::new(x, 0.183, -0.025),
             Vec3::new(x, 0.102, if sign > 0. { -0.165 } else { -0.142 }),
         )
-    };
+    }
+}
+
+// The knee bends forward and the hock trails behind it. The two sides
+// have different rest offsets on the scanned meshes.
+fn hind(m: &mut [f32], short: bool, j: usize, pad: Vec3, paw: Vec3, roll: f32, lift: f32) {
+    let sign = pad.x.signum();
+    let (hip, knee, heel) = hind_landmarks(short, sign);
     let coxa = mat(m, 1).transform_point3(hip);
-    let foot = Mat4::from_rotation_x(roll);
+    // Treat the hock as the third link of the leg. Given a fixed hip
+    // and toe, the locus of the ankle is a circle. Restrict its arc to
+    // what the femur and tibia can reach without locking or folding back.
+    let leg = hip.distance(knee) + knee.distance(heel);
+    let ankle = heel - pad;
+    // Round off the airborne extremities of the stride in the plane
+    // of the floor. The planted part always lies inside this envelope.
+    let radius = ankle.y.hypot(ankle.z);
+    let tangent = Vec3::new(0., m[912].sin() * m[913].tan(), 1.).normalize();
+    let delta = paw - coxa;
+    let extent = ((leg * 0.929 + radius).powi(2)
+        - delta.reject_from_normalized(tangent).length_squared())
+    .max(0.)
+    .sqrt();
+    let travel = delta.dot(tangent);
+    let cushion = (0.085 * smooth(lift * 5.)).min(extent);
+    let overshoot = travel.abs() - extent;
+    let ease = if overshoot > cushion {
+        overshoot
+    } else {
+        (overshoot + cushion).max(0.).powi(2) / (4. * cushion.max(0.00001))
+    };
+    let paw = paw - tangent * (ease * travel.signum());
+    let chord = coxa - paw;
+    let length = chord.y.hypot(chord.z);
+    let mid = chord.z.atan2(chord.y) - ankle.z.atan2(ankle.y);
+    // Keep an open angle even when the paw swings straight under the hip.
+    // The metatarsus tucks in proportion to shortening of the whole leg.
+    let available = (leg * 0.98 + radius - length).max(0.);
+    let tuck = smooth(available / 0.236);
+    let sweep = 0.12 + 0.92 * tuck;
+    let bias = (roll - mid + sweep).tanh() * (0.12 + 0.29 * tuck);
+    let flex = mid - sweep + bias;
+    let foot = Mat4::from_rotation_x(flex);
     let hock = paw + foot.transform_vector3(heel - pad);
     let (top, stifle) = joint(coxa, hock, hip.distance(knee), knee.distance(heel), -1.);
     put(m, j, map(hip, knee, top, stifle));
@@ -163,7 +213,7 @@ fn hind(m: &mut [f32], short: bool, j: usize, pad: Vec3, paw: Vec3, roll: f32) {
     let lower = Mat4::from_translation(paw) * foot * Mat4::from_translation(-pad);
     // Flatten the toes through support even while the metatarsus rolls.
     let toes = Mat4::from_translation(paw)
-        * Mat4::from_rotation_x((roll - 0.31).max(0.))
+        * Mat4::from_rotation_x(lift * (0.26 + 0.48 * flex).clamp(-0.15, 0.87))
         * Mat4::from_translation(-pad);
     put(m, j + 2, lower);
     for k in j + 3..=j + 4 {
@@ -193,6 +243,8 @@ fn foot(t: f32, i: usize, low: bool) -> (f32, f32, f32) {
 pub fn place(m: &mut [f32], short: bool, clip: &str, t: f32, distance: f32, accent: Accent) {
     let fast = matches!(clip, "run" | "sprint");
     let moving = fast || matches!(clip, "walk" | "stalk");
+    let supporting = matches!(clip, "catch" | "swat");
+    let spring = matches!(clip, "launch" | "land");
     if fast {
         m[920] = 0.;
     }
@@ -224,7 +276,7 @@ pub fn place(m: &mut [f32], short: bool, clip: &str, t: f32, distance: f32, acce
         };
         let rise = if fast {
             if i < 2 {
-                16.2
+                13.4 + 2.3 * (PI * swing).cos()
             } else {
                 12.9
             }
@@ -252,7 +304,14 @@ pub fn place(m: &mut [f32], short: bool, clip: &str, t: f32, distance: f32, acce
                 } else {
                     -17.
                 };
-                let p = Vec3::new(pad.x, 0., 0.);
+                // In the gathered flight the hinds pass outside the forelimbs.
+                // Keep the pad on its projected track as the legs spread.
+                let pass = if fast {
+                    0.039 * lift * smooth((swing - 0.18) / 0.38)
+                } else {
+                    0.
+                };
+                let p = Vec3::new(pad.x + sign * pass, 0., 0.);
                 let position = (target + x + 12. + 0.5 * m[921]) / 112.;
                 let mut paw = Vec3::new(p.x, 0., (position - right.dot(p)) / cs);
                 paw.y = (floor + (h + if near { 0.95 } else { 1.72 }) / 112. - up.dot(paw)) / ct;
@@ -261,8 +320,11 @@ pub fn place(m: &mut [f32], short: bool, clip: &str, t: f32, distance: f32, acce
                 } else {
                     (-x / 39.).clamp(-0.13, 0.61) + lift * (0.47 + 0.29 * (PI * swing).cos())
                 };
-                hind(m, short, if near { 7 } else { 2 }, pad, paw, roll);
+                hind(m, short, if near { 7 } else { 2 }, pad, paw, roll, lift);
             }
+            continue;
+        }
+        if supporting && near {
             continue;
         }
         let j = if near { 23 } else { 17 };
@@ -279,7 +341,7 @@ pub fn place(m: &mut [f32], short: bool, clip: &str, t: f32, distance: f32, acce
         let light = (-sign * pet).max(0.);
         let y = h + 4.4 * pivot + light * light * 3.1;
         let mut paw = Vec3::new(sign * (0.065 + 0.016 * pivot), 0., 0.328 + 0.021 * pivot);
-        if !turning && cs > 0.4 {
+        if !turning && !spring && cs > 0.4 {
             let at = if near { 20.8 } else { 27.2 };
             let dx = 12. + m[921] * 0.5;
             paw.z = ((at + dx + x + 1.4 * light) / 112. - sn * paw.x) / cs;
@@ -293,11 +355,7 @@ pub fn place(m: &mut [f32], short: bool, clip: &str, t: f32, distance: f32, acce
             lift * (0.74 + 0.56 * (PI * swing).cos())
         };
         let rot = Mat4::from_rotation_x(curl);
-        let wrist = Vec3::new(
-            pad.x,
-            if short { 0.057 } else { 0.045 },
-            if short { 0.364 } else { 0.319 },
-        );
+        let wrist = carpus(short, pad.x);
         let elbow = Vec3::new(
             sign * 0.066,
             if short { 0.208 } else { 0.184 },
@@ -308,12 +366,19 @@ pub fn place(m: &mut [f32], short: bool, clip: &str, t: f32, distance: f32, acce
         let upper = (root - elbow).length();
         let lower = (elbow - wrist).length();
         let center = mat(m, if moving { 15 } else { j }).transform_point3(root);
+        // The scapula leads the paw. Avoid a sudden reversal of the
+        // shoulder when the wrist comes past the sternum.
         let glide = if fast {
-            (x * 0.29).clamp(-8., 7.) - 5.2 * lift
+            let advance = gallop(t + 0.025, i).0 * span;
+            7.4 * (advance / 20.).tanh() - 3.65 * lift
+        } else if moving {
+            9.1 * (foot(t + 0.019, i, low).0 * span / 18.).tanh()
         } else {
-            (x * 0.48).clamp(-8.1, 8.1)
+            0.
         };
-        let z = if turning {
+        let z = if supporting || spring {
+            center.z
+        } else if turning {
             0.334
         } else if moving {
             center.z + glide / 112.
@@ -333,13 +398,15 @@ pub fn place(m: &mut [f32], short: bool, clip: &str, t: f32, distance: f32, acce
             0.
         };
         let base = Vec3::new(
-            if moving {
+            if moving || supporting || spring {
                 center.x
             } else {
                 sign * 0.068 + pet * 0.011
             },
-            if moving {
-                center.y + weight + if fast { 0.021 - 0.009 * lift } else { 0.011 }
+            if supporting || spring {
+                center.y
+            } else if moving {
+                center.y + weight + if fast { 0.012 - 0.008 * lift } else { 0.005 }
             } else {
                 (floor + line) * 0.82 + center.y * 0.18 - 0.009 * pet.abs()
             },
@@ -356,6 +423,148 @@ pub fn place(m: &mut [f32], short: bool, clip: &str, t: f32, distance: f32, acce
         }
         for k in j + if short { 3 } else { 2 }..=j + 4 {
             put(m, k, hand);
+        }
+    }
+}
+
+// A jump exchanges the load between the hind and fore girdles. Move
+// the trunk over the fixed feet, then release the departing pair into
+// the airborne take. Use a world-up translation even on oblique jumps.
+pub fn spring(m: &mut [f32], short: bool, clip: &str, t: f32, accent: Accent) {
+    let launch = clip == "launch";
+    let (sn, cs) = m[912].sin_cos();
+    let (st, ct) = m[913].sin_cos();
+    let up = Vec3::new(cs * st, ct, -sn * st);
+    let load = if launch {
+        smooth((t - 0.09) / 0.49) * smooth((1. - t) / 0.36)
+    } else {
+        smooth(t / 0.4) * smooth((0.93 - t) / 0.43)
+    };
+    let pelvis = mat(m, 1).transform_point3(Vec3::new(0., 0.35, -0.05));
+    let height = if launch {
+        0.355 - 0.129 * load + 0.023 * smooth((t - 0.75) / 0.25)
+    } else {
+        0.355 + 0.183 * smooth(1. - t / 0.54) - 0.095 * load
+    };
+    let shoulder = mat(m, 15).transform_point3(Vec3::new(0., 0.34, 0.342));
+    let offset = height - up.dot(pelvis);
+    // Keep room for the bent elbows between the ground and the chest.
+    // The thorax takes the first impact, the pelvis settles a beat later.
+    let clearance = 0.212 - up.dot(shoulder);
+    let shift_y =
+        offset.max(clearance) + (0.041 - (offset - clearance).abs()).max(0.).powi(2) / 0.164;
+    for j in 0..57 {
+        shift(m, j, up * shift_y);
+    }
+    m[920] = -0.009;
+    let mut keys = [0.; 928];
+    keys.copy_from_slice(&m[..928]);
+    let fore = if launch {
+        smooth((0.825 - t) / 0.34)
+    } else {
+        1.
+    };
+    let rear = if launch {
+        1.
+    } else {
+        smooth((t - 0.20) / 0.31)
+    };
+    if fore > 0. {
+        place(m, short, clip, t, 0., accent);
+    }
+    if rear > 0. {
+        for (i, (_, pad)) in pads(short).into_iter().take(2).enumerate() {
+            let mut paw = Vec3::new(pad.x, 0., if i == 0 { -0.148 } else { -0.105 });
+            paw.y = (m[920] + if i == 0 { 0.016 } else { 0.009 } - up.dot(paw)) / ct;
+            hind(
+                m,
+                short,
+                if i == 0 { 2 } else { 7 },
+                pad,
+                paw,
+                0.12 - 0.32 * load,
+                0.,
+            );
+        }
+    }
+    // Fade about anatomical pivots; interpolation of offsets alone
+    // shortens the upper arm in the take-off frame.
+    for (weight, range) in [(fore, 17..28), (rear, 2..12)] {
+        if weight > 0. && weight < 1. {
+            for j in range {
+                super::transition_joint(&keys, m, j, weight);
+            }
+        }
+    }
+}
+
+// In a leap the gaze leads the back, then the forearms reach down
+// before the hind limbs swing under. Keep the last phalanx on the
+// underside of the wrist as the trajectory changes from up to down.
+pub fn flight(m: &mut [f32], short: bool, clip: &str, t: f32) {
+    let w = match clip {
+        "launch" => smooth(t / 0.55),
+        "land" => smooth((1. - t) / 0.42),
+        _ => 1.,
+    };
+    let poll = if short {
+        Vec3::new(0.002, 0.518, 0.458)
+    } else {
+        Vec3::new(0.018, 0.503, 0.407)
+    };
+    let from = mat(m, 15).transform_point3(Vec3::new(0., 0.401, 0.322));
+    let offset = mat(m, 55).transform_point3(poll) - from;
+    let desired = offset.normalize_or(Vec3::Z).lerp(Vec3::Z, 0.28).normalize()
+        * if short { 0.143 } else { 0.118 };
+    let d = (desired - offset) * w;
+    shift(m, 55, d);
+    shift(m, 56, d * 0.57);
+
+    if clip == "land" {
+        return;
+    }
+    let air = if clip == "launch" {
+        smooth((t - 0.61) / 0.29)
+    } else {
+        1.
+    };
+    if air == 0. {
+        return;
+    }
+    for (j, sign) in [(17, 1.), (23, -1.)] {
+        let root = mat(m, j).transform_point3(Vec3::new(sign * 0.068, 0.34, 0.342));
+        let phase = if clip == "launch" { 0. } else { t };
+        let reach = smooth((phase - 0.34 + 0.039 * sign) / 0.33) * smooth((1. - phase) / 0.3);
+        let turn = Mat4::from_translation(root)
+            * Mat4::from_rotation_x(reach * (0.296 + 0.065 * sign))
+            * Mat4::from_translation(-root);
+        for k in j..=j + 4 {
+            put(m, k, turn * mat(m, k));
+        }
+        let elbow = Vec3::new(
+            sign * 0.066,
+            if short { 0.208 } else { 0.184 },
+            if short { 0.346 } else { 0.305 },
+        );
+        let wrist = carpus(short, sign * 0.061);
+        let radius = mat(m, j + 1);
+        let hinge = radius.transform_point3(wrist);
+        let axis = radius.transform_vector3(wrist - elbow);
+        let alpha = axis.y.atan2(axis.z);
+        let curl = 0.28 + 0.26 * reach + 0.042 * sign;
+        let pitch = (alpha - curl).clamp(-0.72, 0.06);
+        let rest = if short { -0.67 } else { -0.45 };
+        let hand = Mat4::from_translation(hinge)
+            * Mat4::from_rotation_x(rest - pitch)
+            * Mat4::from_translation(-wrist);
+        for k in j + 2..=j + 4 {
+            let original = mat(m, k);
+            let aligned = if k == j + 2 && short { radius } else { hand };
+            let a = glam::Quat::from_mat4(&original).normalize();
+            let b = glam::Quat::from_mat4(&aligned).normalize();
+            let q = a.slerp(b, air);
+            let p = original.transform_point3(wrist).lerp(hinge, air);
+            put(m, k, Mat4::from_rotation_translation(q, p - q * wrist));
         }
     }
 }
@@ -384,6 +593,76 @@ mod tests {
                     let f = |t| foot(t, i, clip == "stalk");
                     assert!((f(0.).0 - f(1.).0).abs() < 0.0001);
                     assert!((f(0.).1 - f(1.).1).abs() < 0.0001);
+                }
+            }
+        }
+    }
+    #[test]
+    fn hips_knees_and_hocks_stay_connected_across_the_stride() {
+        for short in [false, true] {
+            for (clip, span) in [
+                ("walk", 64.),
+                ("stalk", 51.),
+                ("run", 133.),
+                ("sprint", 158.),
+            ] {
+                let mut m = [0.; 944];
+                m[912] = 0.29;
+                m[913] = 0.06;
+                m[914] = if short { -0.875 } else { 0.875 };
+                m[920] = -0.009;
+                m[921] = 9.;
+                let mut last = [Vec3::ZERO; 6];
+                for k in 0..=200 {
+                    let t = k as f32 / 200.;
+                    put(&mut m, 55, Mat4::IDENTITY);
+                    posture(&mut m, clip, t);
+                    place(&mut m, short, clip, t, span, Accent::default());
+                    let at = |j, p| mat(&m, j).transform_point3(p);
+                    for (j, sign) in [(2, 1.), (7, -1.)] {
+                        let (hip, knee, heel) = hind_landmarks(short, sign);
+                        for (a, b, p) in [(1, j, hip), (j, j + 1, knee), (j + 1, j + 2, heel)] {
+                            let gap = at(a, p).distance(at(b, p));
+                            assert!(gap < 0.0002, "{clip} {short} t={t} joint {b} gap {gap}");
+                        }
+                    }
+                    for (i, j) in [2, 3, 4, 7, 8, 9].into_iter().enumerate() {
+                        let axis = mat(&m, j).transform_vector3(Vec3::Y);
+                        if k > 0 {
+                            let delta = axis.angle_between(last[i]).to_degrees();
+                            assert!(delta < 7., "{clip} {short} t={t} joint {j} change {delta}°");
+                        }
+                        last[i] = axis;
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn striking_paw_is_free_and_the_opposite_pad_bears_weight() {
+        for short in [false, true] {
+            let mut m = [0.; 944];
+            for j in 0..57 {
+                put(&mut m, j, Mat4::IDENTITY);
+            }
+            m[912] = 0.29;
+            m[913] = 0.06;
+            m[920] = -0.009;
+            let (j, p) = pads(short)[2];
+            let u = Vec3::new(
+                m[912].cos() * m[913].sin(),
+                m[913].cos(),
+                -m[912].sin() * m[913].sin(),
+            );
+            for clip in ["swat", "catch"] {
+                for k in 0..=30 {
+                    let t = k as f32 / 30.;
+                    put(&mut m, 17, Mat4::from_translation(Vec3::Y * t * 0.06));
+                    place(&mut m, short, clip, t, 0., Accent::default());
+                    let gap = (u.dot(mat(&m, j).transform_point3(p)) - m[920]) * 112.;
+                    assert!((gap - 1.77).abs() < 0.001);
+                    assert_eq!(mat(&m, 23), Mat4::IDENTITY);
                 }
             }
         }

@@ -1098,3 +1098,48 @@ fn gait_reel() {
         assert!((l.x - 123.).abs() < 0.1);
     }
 }
+
+#[test]
+#[cfg(target_os = "macos")]
+#[ignore = "Raccords et appuis FERRO pendant la préparation et la réception"]
+fn jump_support() {
+    let lib = Path::new(".build/target/release/libpraline_ferro.dylib");
+    for profile in profiles().iter().take(2) {
+        let mut actor = Actor::load(Path::new(ROOT), lib, profile).unwrap();
+        for angle in [0., 1.19, -1.19] {
+            actor.angle = angle;
+            let mut last = None::<[f32; 2]>;
+            for (clip, frames) in [("launch", 30), ("jump", 36), ("land", 24)] {
+                let mut gap = 0f32;
+                let mut step = 0f32;
+                for k in 0..=frames {
+                    let t = k as f32 / frames as f32;
+                    let dt = if k == 0 && clip == "launch" {
+                        1.
+                    } else {
+                        1. / 60.
+                    };
+                    actor.frame(clip, t, 0, dt, [46., 48.]);
+                    if let Some([x, y]) = last {
+                        if k == 0 {
+                            step = (actor.paw[0] - x).hypot(actor.paw[1] - y);
+                        }
+                    }
+                    last = Some(actor.paw);
+                    if clip == "launch" || (clip == "land" && k > 4) {
+                        let start = if clip == "land" { 2 } else { 0 };
+                        let pad = actor.pads[start][1]
+                            .abs()
+                            .min(actor.pads[start + 1][1].abs());
+                        gap = gap.max(pad);
+                    }
+                }
+                eprintln!(
+                    "{} {clip} angle {angle} · appui {gap:.2} pt · raccord {step:.2} pt",
+                    profile.id
+                );
+                assert!(step < 5. && gap < 3.);
+            }
+        }
+    }
+}

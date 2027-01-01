@@ -190,7 +190,7 @@ impl Scene {
             let params = create!(
                 CreateBuffer,
                 &D3D11_BUFFER_DESC {
-                    ByteWidth: 948 * 4,
+                    ByteWidth: ((948 + super::PALETTE_LEN) * 4) as u32,
                     Usage: D3D11_USAGE_DEFAULT,
                     BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
                     ..Default::default()
@@ -292,7 +292,8 @@ impl Scene {
             c.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
             c.VSSetConstantBuffers(0, Some(&[Some(self.params.clone())]));
             c.PSSetConstantBuffers(0, Some(&[Some(self.params.clone())]));
-            let mut frame = [0f32; 948];
+            let mut frame = [0f32; 948 + super::PALETTE_LEN];
+            frame[948..].copy_from_slice(&super::palette(m));
             frame[..944].copy_from_slice(m);
             for (f, n) in (0u32..).zip(passes(m)) {
                 if n == 0 {

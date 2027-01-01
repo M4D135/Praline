@@ -24,25 +24,32 @@ fn sculpt(p: [f32; 3], short: bool) -> [[f32; 3]; 3] {
     // negative space between the legs without splitting the medial seam.
     let bib = front * band(y, 0.156, 0.293, 0.351, 0.46) * (1. - head);
     let neck = front * band(y, 0.251, 0.348, 0.399, 0.488);
-    q[2] -= ramp(0.235, 0.515, z) * (if short { 0.07 } else { 0.05 }) * bib;
-    // Roll the projecting edge of the sternum back under the throat.
-    // The correction fades before the chin, even in a three-quarter view.
-    let chest = band(y, 0.215, 0.302, 0.356, 0.425) * ramp(0.302, 0.49, z);
-    q[2] -= (if short { 0.039 } else { 0.019 }) * chest;
-    let throat = band(y, 0.326, 0.383, 0.406, 0.496) * ramp(0.271, 0.453, z);
-    q[1] -= (if short { 0.016 } else { 0.006 }) * throat;
-    q[2] += 0.012 * throat;
-    q[0] *= 1. - 0.078 * bib + 0.022 * neck;
+    // A continuous curve from the point of the shoulder to the jaw.
+    // Avoid stacking narrow corrections at the base of the neck: that
+    // produces a second chin when the cat turns towards the camera.
+    let keel = band(y, 0.165, 0.322, 0.344, 0.487) * ramp(0.224, 0.502, z);
+    let sternum = (if short { 0.091 } else { 0.064 }) * keel;
+    // Keep the throat full above the sternum as the opposite elbow
+    // passes behind the foreleg. Taper below the shoulder, not at the jaw.
+    let brisket = band(y, 0.163, 0.30, 0.335, 0.423) * ramp(0.263, 0.467, z);
+    let under_jaw = band(y, 0.316, 0.417, 0.417, 0.50) * ramp(0.337, 0.448, z);
+    let depth = if short { 1. } else { 0.67 };
+    q[2] += depth * (0.016 * under_jaw - 0.036 * brisket);
+    q[1] += depth * 0.020 * brisket;
+    q[2] -= sternum * (1. - 0.18 * ramp(0.028, 0.102, x.abs()));
+    let throat = band(y, 0.306, 0.4, 0.421, 0.508) * ramp(0.271, 0.482, z);
+    q[1] += (if short { 0.008 } else { 0.005 }) * throat;
+    q[0] *= 1. - 0.093 * bib + 0.068 * neck;
     q[1] += 0.004 * bib * (1. - ramp(0.298, 0.393, y));
     q[1] -= 0.012 * band(z, 0.088, 0.255, 0.297, 0.458) * ramp(0.299, 0.437, y) * (1. - head);
-    q[0] += 0.012 * limb * side - (x - center) * (0.18 * shaft + 0.024 * limb);
-    q[2] -= (z - axis) * shaft * (0.20 + 0.036 * elbow);
-    q[2] -= 0.008 * limb * elbow;
+    q[0] += 0.012 * limb * side - (x - center) * (0.108 * shaft + 0.024 * limb);
+    q[2] -= (z - axis) * shaft * (0.095 + 0.034 * elbow);
+    q[2] -= 0.015 * limb * elbow;
     // The muscles above the elbow blend into the barrel. Flatten the
     // old step at the brisket and round the leading edge of each shoulder.
     let scapula = band(z, 0.15, 0.256, 0.317, 0.405) * band(y, 0.215, 0.32, 0.446, 0.515);
-    q[0] += x * scapula * 0.062;
-    q[1] += 0.012 * scapula * ramp(0.337, 0.445, y);
+    q[0] += x * scapula * 0.033;
+    q[1] += 0.008 * scapula * ramp(0.337, 0.445, y);
     q[1] -= 0.016 * band(z, 0.12, 0.18, 0.255, 0.336) * band(y, 0.09, 0.176, 0.247, 0.31);
     q[2] += 0.004 * front * band(y, 0.09, 0.167, 0.208, 0.302);
     // Fill the cheek line while keeping the eye corners and nose registered.
@@ -53,8 +60,33 @@ fn sculpt(p: [f32; 3], short: bool) -> [[f32; 3]; 3] {
     q[0] += x * head * band(y, 0.519, 0.565, 0.604, 0.65) * 0.041;
     // Pads broaden at the toes. Keep the sole fixed instead of inflating
     // the whole carpus with it.
-    q[0] += (x - center) * limb * toes * 0.093;
-    q[1] += 0.008 * limb * toes * ramp(0.003, 0.021, y);
+    // Round the digital pads and give the central pair of toes a
+    // slight lead. Work on the distal cap only, never on the heel.
+    let paw_center = if z > 0.19 {
+        center
+    } else {
+        side * if short { 0.077 } else { 0.086 }
+    };
+    let digit = x - paw_center;
+    let toe_z = if z > 0.19 {
+        if short {
+            0.384
+        } else {
+            0.353
+        }
+    } else if x < 0. {
+        -0.024
+    } else if short {
+        -0.072
+    } else {
+        -0.094
+    };
+    let cap = toes * ramp(toe_z - 0.014, toe_z + 0.036, z);
+    let groove = (digit.abs() - 0.012).abs();
+    let cleft = 1. - ramp(0.0007, 0.0045, groove);
+    q[0] += digit * toes * 0.133;
+    q[1] += (0.008 * toes - 0.004 * cleft * cap) * ramp(0.003, 0.021, y);
+    q[2] += cap * (0.009 - 0.009 * ramp(0.009, 0.032, digit.abs()) - 0.004 * cleft);
     let tuck = band(z, -0.076, 0.045, 0.086, 0.225);
     let trunk = band(y, 0.09, 0.205, 0.375, 0.479) * band(z, -0.23, -0.12, 0.22, 0.367);
     q[1] += 0.014 * tuck * (1. - ramp(0.17, 0.323, y));

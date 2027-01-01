@@ -362,11 +362,18 @@ impl Actor {
         // Through take-off and landing the lowest pad fixes the ground plane.
         // Do not let a strand or a swinging tail act as a fifth leg.
         if matches!(clip, "launch" | "land") {
-            let contact = pads
+            let supporting = if clip == "launch" {
+                &pads[..2]
+            } else {
+                &pads[2..]
+            };
+            let contact = supporting
                 .iter()
                 .map(|&(i, p)| up.dot(bone(m, i).transform_point3(p)))
                 .fold(f32::INFINITY, f32::min);
-            m[920] = m[920].max(contact - 0.007);
+            // Incoming airborne bones are still below bind zero during
+            // the blend. The new floor must follow the actual weighted pad.
+            m[920] = contact - 0.007;
         }
         assert!(
             unsafe { (self.draw)(self.scene, m.as_ptr(), self.buf.as_mut_ptr()) },

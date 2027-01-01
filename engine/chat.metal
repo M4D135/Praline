@@ -3,11 +3,11 @@ using namespace metal;
 struct Vertex { packed_float3 p, n; packed_float2 uv; uchar4 j; packed_float4 w; };
 struct Out { float4 pos [[position]]; float3 n; float2 uv; float3 eye; float shorthair; float fibre; float3 flow; float3 rest; };
 vertex Out skinMesh(uint i [[vertex_id]], const device Vertex* mesh [[buffer(0)]],
-                    constant float4x4* bones [[buffer(1)]], constant float4& cam [[buffer(2)]], constant int& fuzz [[buffer(3)]], constant float& floorY [[buffer(4)]], constant float4& expression [[buffer(5)]], constant float4* style [[buffer(6)]], const device packed_short3* shape [[buffer(7)]]) {
+                    constant float4x4* bones [[buffer(1)]], constant float4& cam [[buffer(2)]], constant int& fuzz [[buffer(3)]], constant float& floorY [[buffer(4)]], constant float4& expression [[buffer(5)]], constant float4* style [[buffer(6)]], const device packed_short3* shape [[buffer(7)]], constant float4* dq [[buffer(8)]]) {
     uint endpoint = i%3; if(fuzz==2) { uint c=i%6; endpoint=c==0||c==3?0:c==1?1:c==5?2:3; }
     if(fuzz==1) i/=3; if(fuzz>=5) i=(i/3)*uint(fuzz-3); if(fuzz==2) i/=6;
     Vertex v = mesh[i];
-    float4x4 m = bones[v.j.x]*v.w.x + bones[v.j.y]*v.w.y + bones[v.j.z]*v.w.z + bones[v.j.w]*v.w.w;
+
     float build = sign(style[1].w);
     float mass = build == 0. ? 0. : clamp(2.*(abs(style[1].w)-1.),-1.,1.);
     float3 neutral = float3(shape[3*i]);
@@ -50,8 +50,32 @@ vertex Out skinMesh(uint i [[vertex_id]], const device Vertex* mesh [[buffer(0)]
     bind.y += expression.y*.042*scruff;
     bind.z += expression.y*.019*scruff;
     }
-    float neckWeight = 1.-abs(2.*mask-1.);
-    m = max(0.,1.-2.*mask)*m + neckWeight*bones[56] + max(0.,2.*mask-1.)*bones[55];
+    // Blend rigid motions before transforming positions. Align quaternion
+    // signs with the strongest influence to take the short arc across a joint.
+    uint first = 2u*v.j.x;
+    float4 refQ = dq[first];
+    float4 realQ = refQ*v.w.x;
+    float4 dualQ = dq[first+1u]*v.w.x;
+    for(uint k=1u;k<4u;k++) {
+        if(v.w[k]>0.) {
+            uint at = 2u*v.j[k];
+            float w = dot(refQ,dq[at])<0. ? -v.w[k] : v.w[k];
+            realQ += w*dq[at];
+            dualQ += w*dq[at+1u];
+        }
+    }
+    if(mask>0.) {
+        float neckWeight=1.-abs(2.*mask-1.);
+        float chestWeight=max(0.,1.-2.*mask)*(dot(realQ,dq[112])<0.?-1.:1.);
+        float skullWeight=max(0.,2.*mask-1.)*(dot(dq[110],dq[112])<0.?-1.:1.);
+        realQ=realQ*chestWeight+neckWeight*dq[112]+skullWeight*dq[110];
+        dualQ=dualQ*chestWeight+neckWeight*dq[113]+skullWeight*dq[111];
+    }
+    float invLen = rsqrt(max(.00001,dot(realQ,realQ)));
+    realQ *= invLen;
+    dualQ *= invLen;
+    float3 q = realQ.xyz;
+    float3 translation=2.*(realQ.w*dualQ.xyz-dualQ.w*q+cross(q,dualQ.xyz));
     float fibre = 0.;
     float3 restN = float3(v.n);
     float3 lay = mix(float3(0,-.55,-.84),float3(0,-1.,-.12),1.-smoothstep(.20,.34,bind.y));
@@ -87,7 +111,7 @@ vertex Out skinMesh(uint i [[vertex_id]], const device Vertex* mesh [[buffer(0)]
             bind += n*.001;
         }
     }
-    float3 p = (m*float4(bind,1)).xyz;
+    float3 p = bind + 2.*cross(q,cross(q,bind)+realQ.w*bind)+translation;
     // Glide the muscular outline of each shoulder with its own humerus.
     // Fade at the midline, elbow and poll so neither blade drags the ribs
     // or the other leg. Both reference points move with the torso.
@@ -99,7 +123,9 @@ vertex Out skinMesh(uint i [[vertex_id]], const device Vertex* mesh [[buffer(0)]
         float blade = smoothstep(.14,.26,v.p.z)*(1.-smoothstep(.341,.45,v.p.z));
         blade *= smoothstep(.246,.338,v.p.y)*(1.-smoothstep(.429,.51,v.p.y));
         blade *= smoothstep(.009,.076,abs(v.p.x))*(1.-mask);
-        p.z += blade*glide.z*.63;
+        float3 thorax = (bones[15]*float4(bind,1)).xyz;
+        p = mix(p,thorax,.27*blade);
+        p.z += blade*glide.z*.30;
         p.y += blade*(.21*glide.y-.24*glide.z+.006);
         p.x += side*blade*(.003+.07*abs(glide.z));
     }
@@ -108,7 +134,7 @@ vertex Out skinMesh(uint i [[vertex_id]], const device Vertex* mesh [[buffer(0)]
     if(cam.z<0 && tail>.01) {
         float t = saturate(dot(bind.yz-float2(.375,-.09),float2(.243,-.385))/.2073);
         float r = 1.-t;
-        float3 a = (bones[1]*float4(0,.363,-.111,1)).xyz;
+        float3 a = (bones[1]*float4(0,.387,-.119,1)).xyz;
         float3 b = (bones[50]*float4(0,.396,-.242,1)).xyz;
         float3 c = (bones[51]*float4(0,.457,-.315,1)).xyz;
         float3 d = (bones[52]*float4(0,.54,-.411,1)).xyz;
@@ -134,7 +160,8 @@ vertex Out skinMesh(uint i [[vertex_id]], const device Vertex* mesh [[buffer(0)]
     if(abs(cam.z)<.80 && bind.z<.05 && bind.y<.245) {
         p.z += (1.-smoothstep(.05,.255,bind.y))*.055;
     }
-    float3 n = (m*float4(v.n,0)).xyz;
+    float3 n = restN + 2.*cross(q,cross(q,restN)+realQ.w*restN);
+    float3 combed = groom + 2.*cross(q,cross(q,groom)+realQ.w*groom);
     float3 eye = float3(-cos(cam.x),0,sin(cam.x));
     float3 right = float3(sin(cam.x),0,cos(cam.x));
     float3 up = float3(0,1,0)*cos(cam.y) - eye*sin(cam.y);
@@ -191,7 +218,7 @@ vertex Out skinMesh(uint i [[vertex_id]], const device Vertex* mesh [[buffer(0)]
         fibre = 7.+u;
     }
     float4 pos = float4(dot(p,right)*abs(cam.z), (y-0.37)*cam.w, 0.5-dot(p,eye)*0.35, 1);
-    return {pos, n, v.uv, eye, cam.z<0?1.:0.,fibre,normalize((m*float4(groom,0)).xyz),float3(v.p)};
+    return {pos, n, v.uv, eye, cam.z<0?1.:0.,fibre,normalize(combed),float3(v.p)};
 }
 fragment float4 fur(Out v [[stage_in]], texture2d<float> tex [[texture(0)]], constant float4& expression [[buffer(0)]],constant float4* style [[buffer(1)]]) {
     constexpr sampler samp(filter::linear, mip_filter::linear);
@@ -201,7 +228,7 @@ fragment float4 fur(Out v [[stage_in]], texture2d<float> tex [[texture(0)]], con
     // Preserve the guard-hair roots and fine markings on the face. The
     // level is constant on a material region so it cannot pump with motion.
     float detail = smoothstep(.384,.514,v.rest.y)*smoothstep(.285,.42,v.rest.z);
-    float mip = 1.31-.53*detail;
+    float mip = 1.45-.48*detail;
     float3 base = tex.sample(samp,v.uv,level(mip)).rgb;
     float3 n = normalize(v.n);
     // Curved ridges alter both the silhouette and the light response on
@@ -217,14 +244,14 @@ fragment float4 fur(Out v [[stage_in]], texture2d<float> tex [[texture(0)]], con
     }
     float3 sun = normalize(float3(-0.55,0.84,0.63));
     float key = saturate((dot(n,sun)+.32)/1.32);
-    float ambient = .60 + .142*n.y;
-    float light = ambient + .411*key + v.fibre;
+    float ambient = .611 + .103*n.y;
+    float light = ambient + .378*key + .83*v.fibre;
     float lower = 1.-smoothstep(.012,.065,v.rest.y);
     light *= 1.-.17*lower;
     float throat = exp(-dot((v.rest-float3(0,.388,.396))*float3(9.,19.,14.),(v.rest-float3(0,.388,.396))*float3(9.,19.,14.)));
     light *= 1.-.18*throat;
     float luma = dot(base, float3(0.42,0.48,0.10));
-    float3 ginger = mix(float3(0.48,0.222,0.094),float3(0.883,0.529,0.255),smoothstep(0.02,0.47,luma));
+    float3 ginger = mix(float3(0.48,0.222,0.094),float3(0.861,0.532,0.282),smoothstep(0.02,0.47,luma));
     ginger = mix(ginger,float3(1.0,0.783,0.483),smoothstep(0.4,0.79,luma));
     float bib = smoothstep(0.58,0.83,luma) * (1.-smoothstep(0.07,0.185,base.r-base.b));
     ginger = mix(ginger,float3(1.,0.96,0.85),bib);
@@ -232,7 +259,7 @@ fragment float4 fur(Out v [[stage_in]], texture2d<float> tex [[texture(0)]], con
     ginger = mix(ginger,base,keep*smoothstep(.44,.49,v.rest.y)*smoothstep(.425,.48,v.rest.z));
     float rim = 1.-saturate(abs(dot(n,v.eye)));
     float edge = rim*rim*rim*saturate(n.y+0.52);
-    float3 color = mix(base * float3(1.08,1.035,0.98),ginger,v.shorthair) * light + edge * float3(0.235,0.181,0.112);
+    float3 color = mix(base * float3(1.08,1.035,0.98),ginger,v.shorthair) * light + edge * float3(0.17,0.12,0.083);
     float strand = dot(normalize(v.flow), normalize(v.eye+sun));
     float sheen = pow(saturate(1.-strand*strand),12.)*saturate(dot(n,sun)+.12);
     color += float3(1.,.86,.68)*sheen*.082;
@@ -241,7 +268,7 @@ fragment float4 fur(Out v [[stage_in]], texture2d<float> tex [[texture(0)]], con
     // follows the camera. Two scales, for clumps and short fine fibres.
     float grain = p.y*983. - p.z*602.+p.x*218.+sin(49.*p.z+33.*p.y)*8.;
     float fine = sin(grain+1.6*sin(87.*p.z))*sin(.91*grain+87.*p.z+63.*p.x);
-    float velour = .029*fine+.014*sin(1.47*grain+sin(418.*p.z));
+    float velour = .016*fine+.009*sin(1.47*grain+sin(418.*p.z));
     int pattern = int(style[0].w);
     if (pattern>0) {
         float3 pigment = style[0].rgb;
@@ -346,16 +373,22 @@ fragment float4 fur(Out v [[stage_in]], texture2d<float> tex [[texture(0)]], con
         if (pattern>0) amber = style[1].rgb*saturate(.74-iris.y*48.);
         float spokes=sin(36.*atan2(iris.y,iris.x)+2.4*sin(750.*length(iris)));
         amber *= (1.0+.064*spokes)*(1.-.34*smoothstep(.007,.015,length(iris)));
-        float pupil = length(iris*float2(168.-73.*expression.w,92.));
+        float aperture = saturate(expression.w+.06*sin(1.7*style[2].y));
+        float pupil = length(iris*float2(204.-114.*aperture,88.));
+        amber *= 1.-.24*smoothstep(.002,.011,iris.y);
         amber = mix(float3(.055,.041,.024),amber,smoothstep(.73,.97,pupil));
         amber += .76*(1.-smoothstep(.001,.0035,length(iris-float2(-sign(x)*.004,.003))));
         float sky = smoothstep(.0008,.0056,iris.y)*(1.-smoothstep(.009,.013,length(iris)));
         amber += float3(.112,.147,.175)*sky;
         amber += float3(.15,.21,.23)*(1.-smoothstep(.0012,.0038,length(iris-float2(sign(x)*.005,-.003))));
-        float lid = length(iris*float2(68.,96./max(.09,1.-shut)));
+        // Curved upper lid and a shallower lower rim meet at the canthi.
+        float span = abs(eye.x)*63.;
+        float curve = .0011-.0026*span*span;
+        float halfHeight = max(.001,(1.-shut)*(iris.y>curve?.0108:.0087));
+        float lid = abs(iris.y-curve)/halfHeight + span*span*(.88+.12*span);
         float3 coat = mix(float3(.59,.47,.33),float3(.91,.57,.29),v.shorthair)*light;
         if(pattern>0) coat=color;
-        float arch = eye.y+.002+eye.x*eye.x*14.;
+        float arch = eye.y+.0028+eye.x*eye.x*10.;
         float eyelid = (1.-smoothstep(.0007,.0025,abs(arch)))*(1.-smoothstep(.012,.017,abs(eye.x)));
         float closed = smoothstep(.64,.94,shut);
         color = mix(color,coat,smoothstep(.05,.8,shut)*(1.-smoothstep(.75,1.45,d)));

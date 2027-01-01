@@ -143,6 +143,12 @@ impl Scene {
             enc.set_depth_stencil_state(&self.z);
             enc.set_vertex_buffer(0, Some(&self.vertices), 0);
             enc.set_vertex_buffer(7, Some(&self.shape), 0);
+            let palette = super::palette(m);
+            enc.set_vertex_bytes(
+                8,
+                std::mem::size_of_val(&palette) as u64,
+                palette.as_ptr().cast(),
+            );
             for (slot, at, n) in [
                 (1, 0, 912),
                 (2, 912, 4),

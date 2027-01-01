@@ -102,7 +102,12 @@ impl Tail {
             return;
         }
         let matrix = |m: &[f32], j: usize| Mat4::from_cols_slice(&m[16 * j..]);
-        let base = Vec3::new(0., 0.363, -0.111);
+        let base = if short {
+            Vec3::new(0., 0.387, -0.119)
+        } else {
+            Vec3::new(0., 0.363, -0.111)
+        };
+        let croup = matrix(m, 1).transform_vector3(-Vec3::Z);
         let mut start = matrix(m, 1).transform_point3(base);
         let rest = if short {
             [
@@ -144,8 +149,12 @@ impl Tail {
             yaw += warn * (0.46 + 0.62 * k) * (phase * 6.78).sin() + 0.31 * twitch;
             yaw += 0.12 * greet * k * (phase * 4.11).sin() + 0.31 * s.wary;
             if moving {
-                pitch = 0.06 + 0.21 * (phase * 2.71).sin() + 0.13 * (phase * 5.13).cos();
-                yaw *= 0.34;
+                // Carry the line of the lumbar spine through the tail root.
+                // The distal half rises as a counterbalance during collection.
+                pitch = 0.05
+                    + croup.y * (0.79 - 1.16 * k)
+                    + k * (0.14 * (phase * 2.71).sin() + 0.12 * (phase * 5.13).cos());
+                yaw = yaw * 0.34 - croup.x * (1. - k);
             }
             // A long tail can cross the left edge of the render surface.
             // Curve towards the far flank in depth instead of re-centring

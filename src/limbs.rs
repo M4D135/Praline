@@ -42,37 +42,40 @@ pub fn face_other_way(old: &mut [f32; 928]) {
 }
 pub fn transition(old: &[f32], m: &mut [f32], t: f32) {
     for j in 0..57 {
-        let a = mat(old, j);
-        let b = mat(m, j);
-        let q = Quat::from_mat4(&a)
-            .normalize()
-            .slerp(Quat::from_mat4(&b).normalize(), t);
-        // A rotating joint follows its own pivot through a transition.
-        // Lerping the matrix offsets directly made paws and muzzle arc
-        // through the chest whenever the rotation changed sharply.
-        let side = if j < 22 { 1. } else { -1. };
-        let pivot = match j {
-            17 | 23 => Vec3::new(side * 0.068, 0.34, 0.34),
-            18 | 24 => Vec3::new(side * 0.064, 0.201, 0.32),
-            19..=21 | 25..=27 => Vec3::new(side * 0.063, 0.035, 0.36),
-            0 | 1 => Vec3::new(0., 0.39, -0.032),
-            2 | 7 => Vec3::new(if j < 7 { 0.07 } else { -0.07 }, 0.346, -0.056),
-            3 | 8 => Vec3::new(if j < 7 { 0.07 } else { -0.07 }, 0.207, 0.002),
-            4..=6 | 9..=11 => Vec3::new(if j < 7 { 0.078 } else { -0.078 }, 0.055, -0.067),
-            12 => Vec3::new(0., 0.401, 0.12),
-            13 | 48 | 49 => Vec3::new(0., 0.37, 0.209),
-            14..=16 | 22 => Vec3::new(0., 0.401, 0.305),
-            50 => Vec3::new(0., 0.396, -0.242),
-            51 => Vec3::new(0., 0.457, -0.315),
-            52 => Vec3::new(0., 0.54, -0.411),
-            53 => Vec3::new(0., 0.618, -0.485),
-            54 => Vec3::new(0.022, 0.568, -0.446),
-            55 | 56 => Vec3::new(0., 0.466, 0.394),
-            _ => Vec3::ZERO,
-        };
-        let x = a.transform_point3(pivot).lerp(b.transform_point3(pivot), t) - q * pivot;
-        put(m, j, Mat4::from_rotation_translation(q, x));
+        transition_joint(old, m, j, t);
     }
+}
+fn transition_joint(old: &[f32], m: &mut [f32], j: usize, t: f32) {
+    let a = mat(old, j);
+    let b = mat(m, j);
+    let q = Quat::from_mat4(&a)
+        .normalize()
+        .slerp(Quat::from_mat4(&b).normalize(), t);
+    // A rotating joint follows its own pivot through a transition.
+    // Lerping the matrix offsets directly made paws and muzzle arc
+    // through the chest whenever the rotation changed sharply.
+    let side = if j < 22 { 1. } else { -1. };
+    let pivot = match j {
+        17 | 23 => Vec3::new(side * 0.068, 0.34, 0.34),
+        18 | 24 => Vec3::new(side * 0.064, 0.201, 0.32),
+        19..=21 | 25..=27 => Vec3::new(side * 0.063, 0.035, 0.36),
+        0 | 1 => Vec3::new(0., 0.39, -0.032),
+        2 | 7 => Vec3::new(if j < 7 { 0.07 } else { -0.07 }, 0.346, -0.056),
+        3 | 8 => Vec3::new(if j < 7 { 0.07 } else { -0.07 }, 0.207, 0.002),
+        4..=6 | 9..=11 => Vec3::new(if j < 7 { 0.078 } else { -0.078 }, 0.055, -0.067),
+        12 => Vec3::new(0., 0.401, 0.12),
+        13 | 48 | 49 => Vec3::new(0., 0.37, 0.209),
+        14..=16 | 22 => Vec3::new(0., 0.401, 0.305),
+        50 => Vec3::new(0., 0.396, -0.242),
+        51 => Vec3::new(0., 0.457, -0.315),
+        52 => Vec3::new(0., 0.54, -0.411),
+        53 => Vec3::new(0., 0.618, -0.485),
+        54 => Vec3::new(0.022, 0.568, -0.446),
+        55 | 56 => Vec3::new(0., 0.466, 0.394),
+        _ => Vec3::ZERO,
+    };
+    let x = a.transform_point3(pivot).lerp(b.transform_point3(pivot), t) - q * pivot;
+    put(m, j, Mat4::from_rotation_translation(q, x));
 }
 pub fn muzzle(short: bool) -> Vec3 {
     if short {
@@ -92,6 +95,13 @@ pub fn solve(
     variant: usize,
     target: ([f32; 2], Accent),
 ) {
+    if matches!(clip, "launch" | "land" | "jump" | "bound") {
+        if matches!(clip, "launch" | "land") {
+            gait::spring(m, short, clip, t, target.1);
+        }
+        gait::flight(m, short, clip, t);
+        return;
+    }
     if clip == "embrace" {
         cradle(m, short, t, variant, target);
         return;
@@ -128,7 +138,13 @@ pub fn solve(
             put(m, j, tilt * mat(m, j));
         }
     }
+    if matches!(clip, "swat" | "catch") {
+        gait::place(m, short, clip, t, 0., accent);
+    }
     for near in [true, false] {
+        if !near && matches!(clip, "swat" | "catch") {
+            break;
+        }
         let (side, root, elbow, wrist, tip) = if near {
             (
                 23,
@@ -153,6 +169,11 @@ pub fn solve(
                     Vec3::new(0.057, 0.017, 0.352)
                 },
             )
+        };
+        let wrist = if strike {
+            gait::carpus(short, wrist.x)
+        } else {
+            wrist
         };
         let e0 = mat(idle, side + 1).transform_point3(elbow);
         let w0 = mat(idle, side + 2).transform_point3(wrist);
@@ -255,9 +276,10 @@ pub fn solve(
             offset.y = offset.y.max(3.2 - s.y);
             goal = s + offset;
             let curl = if low {
-                -0.22 - if v == 3 { 0.42 * after } else { 0. }
+                -0.44 - if v == 3 { 0.62 * after } else { 0.22 * after }
             } else {
-                -0.72 + 0.46 * beat - 0.15 * after
+                // Cup the pad over the target, then draw it back in.
+                -1.02 + 0.36 * beat - 0.35 * after
             };
             bend += (curl - bend) * lift;
         } else if matches!(clip, "eat" | "drink") {
@@ -286,7 +308,15 @@ pub fn solve(
         };
         put(m, side, pivot(shoulder, shoulder0, ra) * mat(idle, side));
         put(m, side + 1, pivot(e, e0, rb) * mat(idle, side + 1));
-        for j in side + 2..=side + 4 {
+        let first = if strike && short {
+            // The ginger mesh splits the radius between two skin groups.
+            // Carry both to the same carpus before turning the toes.
+            put(m, side + 2, pivot(e, e0, rb) * mat(idle, side + 2));
+            side + 3
+        } else {
+            side + 2
+        };
+        for j in first..=side + 4 {
             put(m, j, pivot(w, w0, rc) * mat(idle, j))
         }
     }
@@ -365,10 +395,14 @@ pub fn expression(m: &mut [f32], clip: &str, t: f32, v: usize, aim: [f32; 2], ac
     let push = curve(0., accent.early, 0.45, 0.93 - 0.18 * accent.echo);
     let late = curve(0.09, 0.43 * accent.pace, 0.68, 1.);
     let wave = (t * std::f32::consts::TAU).sin();
-    if matches!(clip, "curl" | "sleep" | "wriggle") {
+    if matches!(clip, "curl" | "sleep" | "wriggle" | "embrace") {
         // The renderer anchors the lowest covered pixel to the surface.
         // Avoid compressing a cheek and wrist into the same flat plane.
-        let side = if clip == "curl" { smooth(t) } else { 1. };
+        let side = match clip {
+            "curl" => smooth(t),
+            "embrace" => smooth(t / 0.314) * smooth((1. - t) / 0.241),
+            _ => 1.,
+        };
         // Transfer weight from the cheek to the flank as the hips turn.
         // Rotate the rig as a whole, keeping the folded paws attached.
         let (sn, cs) = m[912].sin_cos();
@@ -656,9 +690,6 @@ fn cradle(m: &mut [f32], short: bool, t: f32, variant: usize, (aim, accent): ([f
             0.047
         };
         let begin = smooth((t - 0.152 - delay) / 0.237) * smooth((0.904 - t - delay) / 0.19);
-        if begin <= 0. {
-            continue;
-        }
         let squeeze = smooth((t - 0.364 - delay) / 0.164) * smooth((0.783 - t) / 0.098);
         let shoulder = mat(m, j).transform_point3(Vec3::new(sign * 0.068, 0.35, 0.355));
         let elbow = mat(m, j + 1).transform_point3(Vec3::new(
@@ -675,6 +706,9 @@ fn cradle(m: &mut [f32], short: bool, t: f32, variant: usize, (aim, accent): ([f
         let goal = cheek + direction * (1. - squeeze) + up * (gap * sign - 0.032)
             - right * (0.066 + 0.012 * pulse)
             - eye * (0.044 * sign);
+        // The pad meets the cheek on the way down and the ground on
+        // release. Keep the elbow out to the side of the folded wrist.
+        let goal = goal + up * (m[920] + 0.041 - up.dot(goal)).max(0.);
         let a = elbow - shoulder;
         let b = tip - elbow;
         let axis = (goal - shoulder).normalize_or_zero();
@@ -683,7 +717,8 @@ fn cradle(m: &mut [f32], short: bool, t: f32, variant: usize, (aim, accent): ([f
             0.955 * (a.length() + b.length()),
         );
         let along = (a.length_squared() - b.length_squared() + d * d) / (2. * d);
-        let pole = (-right - up * 0.61 - eye * (sign * 0.58))
+        let low = smooth((m[920] + 0.22 - up.dot(shoulder)) / 0.17);
+        let pole = (-right - up * (0.61 - 0.83 * low) - eye * (sign * (0.58 + 0.47 * low)))
             .reject_from_normalized(axis)
             .normalize_or_zero();
         let upper = axis * along + pole * (a.length_squared() - along * along).max(0.).sqrt();
@@ -705,6 +740,23 @@ fn cradle(m: &mut [f32], short: bool, t: f32, variant: usize, (aim, accent): ([f
             * Mat4::from_translation(-elbow);
         for k in j + 1..=j + 4 {
             put(m, k, wrist * mat(m, k));
+        }
+        let (toe, pad) = gait::pads(short)[if sign < 0. { 3 } else { 2 }];
+        let contact = mat(m, toe).transform_point3(pad);
+        let overlap = (m[920] + 0.009 - up.dot(contact)).max(0.);
+        if overlap > 0. {
+            // Flex at the elbow to clear the floor rather than clipping
+            // the fingertips or translating a detached hand.
+            let hinge = shoulder + qa * a;
+            let limb = contact - hinge;
+            let flat = limb.reject_from_normalized(up).normalize_or(right);
+            let dy = (up.dot(limb) + overlap).min(0.94 * limb.length());
+            let clear = up * dy + flat * (limb.length_squared() - dy * dy).max(0.).sqrt();
+            let q = Quat::from_rotation_arc(limb.normalize(), clear.normalize());
+            let move_arm = Mat4::from_rotation_translation(q, hinge - q * hinge);
+            for k in j + 1..=j + 4 {
+                put(m, k, move_arm * mat(m, k));
+            }
         }
     }
 }

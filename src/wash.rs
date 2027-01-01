@@ -1,6 +1,6 @@
 // Seated grooming. The paw provides a surface for the tongue. It only
 // travels past the nose when sweeping the cheek and ear.
-use super::{mat, put, smooth, Accent};
+use super::{gait::hind_landmarks, mat, put, smooth, Accent};
 use glam::{EulerRot, Mat4, Quat, Vec2, Vec3};
 
 pub(super) struct Wash {
@@ -88,15 +88,23 @@ impl Wash {
             return;
         }
         let pulse = (t * 12.).sin();
+        if deep {
+            if self.mode == 4 {
+                seat(m, short, smooth(w / 0.94));
+                hind_leg(m, short, w, pulse);
+            } else {
+                seat(m, short, smooth(w / 0.8));
+            }
+        }
         let pivot = mat(m, 12).transform_point3(Vec3::new(0., 0.37, 0.092));
         let bow = if face {
             0.26
         } else if deep {
-            0.62
+            0.51
         } else {
             0.41
         };
-        let twist = if deep { -0.94 } else { -0.09 };
+        let twist = if deep { -0.85 } else { -0.09 };
         for (i, k) in [
             (12, 0.26),
             (13, 0.5),
@@ -111,13 +119,24 @@ impl Wash {
         ] {
             let rot = Mat4::from_rotation_y(twist * k * w) * Mat4::from_rotation_x(bow * k * w);
             let d = Vec3::new(
-                0.,
+                if deep { 0.051 } else { 0. },
                 if face { -0.043 } else { -0.059 },
-                if deep { -0.025 } else { 0. },
+                if deep { -0.043 } else { 0. },
             ) * w
                 * k;
             let x = Mat4::from_translation(pivot + d) * rot * Mat4::from_translation(-pivot);
             put(m, i, x * mat(m, i));
+        }
+        if deep {
+            // Fold the breastbone in under the crown as the head crosses
+            // the front leg. The shoulder girdle stays above the carpi.
+            let origin = mat(m, 15).transform_point3(Vec3::new(0., 0.38, 0.269));
+            for (j, f) in [(13, 0.28), (14, 0.55), (15, 1.), (16, 0.55), (22, 0.55)] {
+                let turn = Mat4::from_translation(origin - Vec3::Z * (0.048 * f * w))
+                    * Mat4::from_rotation_y(-0.94 * f * w)
+                    * Mat4::from_translation(-origin);
+                put(m, j, turn * mat(m, j));
+            }
         }
         let lick = self.lick;
         let (target, yaw, pitch, roll) = match self.mode {
@@ -133,12 +152,19 @@ impl Wash {
             ),
             2 => (Vec3::new(-0.125, 0.442, 0.286), -1.67, 1.18, 0.18),
             3 => (
-                Vec3::new(-0.174, 0.425 + 0.02 * pulse, 0.054),
-                -2.32,
-                0.63,
-                -0.23,
+                mat(m, 12).transform_point3(Vec3::new(-0.19, 0.379, 0.182))
+                    + Vec3::new(-0.049, 0.021 * pulse, 0.046),
+                -2.18,
+                0.66,
+                -0.19,
             ),
-            _ => (Vec3::new(-0.174, 0.361, 0.038), -2.44, 1.04, -0.12),
+            _ => {
+                // Follow the inside of the raised thigh instead of aiming
+                // for a stationary point as the hindquarter rolls.
+                let (hip, knee, _) = hind_landmarks(short, -1.);
+                let inner = mat(m, 7).transform_point3(hip.lerp(knee, 0.52 + 0.09 * pulse));
+                (inner + Vec3::new(-0.11, 0.033, 0.131), -2.26, 0.83, -0.12)
+            }
         };
         let mouth = super::muzzle(short);
         let q = Quat::from_euler(
@@ -154,10 +180,16 @@ impl Wash {
 
         let neck = mat(m, 56);
         let neck_point = Vec3::new(0., 0.449, 0.374);
-        let halfway = Quat::from_mat4(&neck).normalize().slerp(new_rot, 0.68 * w);
-        let joint = neck
-            .transform_point3(neck_point)
-            .lerp(moved + new_rot * (neck_point - mouth), 0.68 * w);
+        let coupling = if deep { 0.56 } else { 0.68 };
+        let mut start = Quat::from_mat4(&neck).normalize();
+        let mut root = neck.transform_point3(neck_point);
+        if deep {
+            let chest = mat(m, 15);
+            start = start.slerp(Quat::from_mat4(&chest).normalize(), w);
+            root = root.lerp(chest.transform_point3(neck_point), w);
+        }
+        let halfway = start.slerp(new_rot, coupling * w);
+        let joint = root.lerp(moved + new_rot * (neck_point - mouth), coupling * w);
         put(
             m,
             56,
@@ -171,52 +203,116 @@ impl Wash {
         m[918] = w * (0.42 + 0.32 * lick + 0.23 * self.sweep);
         m[936] = lick;
         m[942] = 0.79 * lick;
-        if deep {
-            // Transfer weight to the grounded haunch while the other leg
-            // rises. Keep the standing foot and the shoulder contacts fixed.
-            for (j, weight) in [
-                (1, 1.),
-                (2, 0.79),
-                (3, 0.29),
-                (7, 1.),
-                (8, 0.43),
-                (12, 0.61),
-                (13, 0.18),
-                (48, 0.51),
-                (49, 0.51),
-            ] {
-                put(
-                    m,
-                    j,
-                    Mat4::from_translation(-Vec3::Y * (0.051 * w * weight)) * mat(m, j),
-                );
-            }
-        }
-        if self.mode == 4 {
-            hind_leg(m, w, pulse);
-        }
+    }
+}
+fn haunch(short: bool) -> Vec3 {
+    if short {
+        Vec3::new(0.06, 0.247, -0.099)
+    } else {
+        Vec3::new(0.06, 0.248, -0.156)
+    }
+}
+
+// The far haunch bears the weight. Fit its projected surface to the contact
+// plane as the feet, tapering the displacement towards the shoulders.
+fn seat(m: &mut [f32], short: bool, w: f32) {
+    let (sn, cs) = m[912].sin_cos();
+    let (st, ct) = m[913].sin_cos();
+    let up = Vec3::new(cs * st, ct, -sn * st);
+    let haunch = mat(m, 2).transform_point3(haunch(short));
+    let down = (up.dot(haunch) - m[920] + 0.009).clamp(0., 0.108);
+    for (j, weight) in [
+        (1, 1.),
+        (2, 1.),
+        (3, 0.32),
+        (7, 1.),
+        (8, 0.43),
+        (12, 0.58),
+        (13, 0.15),
+        (48, 0.54),
+        (49, 0.54),
+    ] {
+        put(
+            m,
+            j,
+            Mat4::from_translation(-up * (w * down * weight)) * mat(m, j),
+        );
     }
 }
 // Lift the near thigh as the trunk leans away. Solve in parent order so
 // the hock stays connected, including during the transfer of weight.
-fn hind_leg(m: &mut [f32], w: f32, pulse: f32) {
-    let hip = Vec3::new(-0.071, 0.369, -0.077);
+fn hind_leg(m: &mut [f32], short: bool, w: f32, pulse: f32) {
+    let (hip, knee, hock) = hind_landmarks(short, -1.);
     let mut pivot = mat(m, 7).transform_point3(hip);
-    for (j, at, angle) in [
-        (7, hip, -2.94),
-        (8, Vec3::new(-0.071, 0.203, -0.051), -2.66),
-        (9, Vec3::new(-0.084, 0.118, -0.094), -3.37),
-        (10, Vec3::new(-0.076, 0.043, -0.068), -2.14),
-        (11, Vec3::new(-0.092, 0.023, -0.037), -2.04),
+    // Interpolate relative angles. In world space the shortest arc for
+    // the shin takes the ankle through the thigh halfway up.
+    let (mut base, mut goal, mut parent) = (Quat::IDENTITY, Quat::IDENTITY, Quat::IDENTITY);
+    for (j, at, angle, spread) in [
+        (7, hip, -2.58, 0.41 * w),
+        (8, knee, -3.57, 0.21),
+        (9, hock, -2.92, 0.13),
+        (10, Vec3::new(-0.076, 0.043, -0.068), -2.13, 0.08),
+        (11, Vec3::new(-0.092, 0.023, -0.037), -2.06, 0.08),
     ] {
         let orig = mat(m, j);
         if j > 7 {
             pivot = mat(m, j - 1).transform_point3(at);
         }
-        let rot = Quat::from_rotation_z(0.26) * Quat::from_rotation_x(angle + 0.078 * pulse);
-        let q = Quat::from_mat4(&orig).normalize().slerp(rot, w);
+        let rot = Quat::from_rotation_z(spread) * Quat::from_rotation_x(angle + 0.078 * pulse);
+        let start = Quat::from_mat4(&orig).normalize();
+        let from = base.conjugate() * start;
+        let to = goal.conjugate() * rot;
+        let q = parent * from.slerp(to, w);
+        (base, goal, parent) = (start, rot, q);
         let dest = orig.transform_point3(at).lerp(pivot, smooth(w / 0.55));
         put(m, j, Mat4::from_rotation_translation(q, dest - q * at));
+    }
+}
+
+#[test]
+fn raised_thigh_stays_joined_over_the_planted_haunch() {
+    for short in [false, true] {
+        let mut seated = [0.; 944];
+        for i in 0..57 {
+            put(&mut seated, i, Mat4::IDENTITY);
+        }
+        seated[912] = 0.29;
+        seated[913] = 0.06;
+        seated[920] = 0.194;
+        seat(&mut seated, short, 1.);
+        let (sn, cs) = seated[912].sin_cos();
+        let (st, ct) = seated[913].sin_cos();
+        let up = Vec3::new(cs * st, ct, -sn * st);
+        let height = mat(&seated, 2).transform_point3(haunch(short)).dot(up) - seated[920];
+        assert!((-0.01..=0.).contains(&height));
+        let (hip, knee, hock) = hind_landmarks(short, -1.);
+        // Start from the folded knee of the seated clip.
+        for (j, p, angle) in [(7, hip, -1.037), (8, knee, 0.713)] {
+            let pivot = mat(&seated, if j == 7 { 1 } else { 7 }).transform_point3(p);
+            let q = Quat::from_rotation_x(angle);
+            put(
+                &mut seated,
+                j,
+                Mat4::from_rotation_translation(q, pivot - q * p),
+            );
+        }
+        for pulse in [-1., 0., 1.] {
+            let mut m = seated;
+            for frame in 0..=60 {
+                m = seated;
+                hind_leg(&mut m, short, frame as f32 / 60., pulse);
+                let thigh = mat(&m, 7).transform_vector3(knee - hip);
+                let shin = mat(&m, 8).transform_vector3(hock - knee);
+                assert!(thigh.cross(shin).x > 0., "knee inverted at {frame}");
+            }
+            for (a, b, point) in [(1, 7, hip), (7, 8, knee), (8, 9, hock)] {
+                let from = mat(&m, a).transform_point3(point);
+                let to = mat(&m, b).transform_point3(point);
+                assert!(from.distance(to) < 1e-5);
+            }
+            assert_eq!(mat(&m, 5), Mat4::IDENTITY);
+            assert!(mat(&m, 8).transform_point3(hock).dot(up) > seated[920] + 0.28);
+        }
     }
 }
 

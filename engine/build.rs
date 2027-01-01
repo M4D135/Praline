@@ -15,6 +15,7 @@ cbuffer Frame:register(b0){
  float4 cam, expression, surfaceInfo, extra;
  float4 style[4];
  uint fuzz;
+ float4 dq[114];
 };
 StructuredBuffer<Vertex> mesh:register(t0);
 StructuredBuffer<int4> shape:register(t1);
@@ -24,7 +25,7 @@ Out mainVS(uint i:SV_VertexID){
     float floorY = surfaceInfo.x;
 "#,
     );
-    let (_, body) = source.split_once("[[buffer(7)]]) {").unwrap();
+    let (_, body) = source.split_once("[[buffer(8)]]) {").unwrap();
     for line in body.lines() {
         let mut line = line.to_string();
         if line.starts_with("fragment ") {
@@ -55,6 +56,7 @@ Out mainVS(uint i:SV_VertexID){
                 "(float3)shape[3*i+(mass<0.?1:2)].xyz",
             ),
             ("v.j.", "joints."),
+            ("v.j[", "joints["),
             ("mix(", "lerp("),
             ("powr(", "pow("),
             ("float3(.01)", "0.01.xxx"),

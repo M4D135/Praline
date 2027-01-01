@@ -4,7 +4,7 @@ use super::{mat, put, Mat4, Quat, Vec3};
 use std::f32::consts::{PI, TAU};
 
 const STEPS: usize = 24;
-const LENGTH: f32 = 0.456;
+const LENGTH: f32 = 0.476;
 const HEIGHT: f32 = 0.401;
 const SACRUM: f32 = -0.085;
 const WITHERS: f32 = 0.322;
@@ -22,12 +22,12 @@ impl Back {
         // peaks in suspension, just before the first forefoot lands.
         let fold = 0.5 - 0.5 * (p + 0.46).cos();
         let (hip, pitch, flex, sway, roll) = if fast {
-            let amp = if clip == "sprint" { 0.79 } else { 0.694 };
+            let amp = if clip == "sprint" { 0.709 } else { 0.633 };
             (
                 Vec3::new(
                     0.,
-                    0.392 + 0.042 * (p - 0.18).cos() + 0.015 * (2. * p + 1.57).cos(),
-                    -0.096 + 0.058 * fold,
+                    0.391 + 0.037 * (p - 0.18).cos() + 0.015 * (2. * p + 1.57).cos(),
+                    -0.118 + 0.048 * fold,
                 ),
                 0.129 * (p - 0.92).sin() - 0.036,
                 -0.099 + amp * fold,
@@ -42,7 +42,7 @@ impl Back {
                 Vec3::new(
                     -0.012 * p.sin(),
                     if low { 0.36 } else { 0.389 } - 0.011 * (beat - 0.83).cos(),
-                    -0.101,
+                    -0.121,
                 ),
                 (if low { -0.103 } else { -0.041 }) + 0.039 * (beat - 0.56).cos(),
                 0.061 + 0.041 * (beat + 0.53).sin(),
@@ -55,7 +55,7 @@ impl Back {
             let s = (i as f32 + 0.5) / STEPS as f32;
             // Small inflections at the sacrum and behind the withers.
             // Most bending takes place in the loin, not at the neck.
-            let slope = pitch + flex * (PI * s).cos() - 0.068 * (TAU * s).cos();
+            let slope = pitch + flex * (PI * s).cos() - 0.043 * (TAU * s).cos();
             let yaw = sway * (0.45 - (TAU * s).cos());
             let (sy, cy) = yaw.sin_cos();
             let (sh, ch) = slope.sin_cos();
