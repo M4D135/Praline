@@ -1,0 +1,325 @@
+use glam::{Mat4, Vec3};
+use image::RgbaImage;
+use serde::Deserialize;
+use std::{
+    collections::BTreeMap,
+    ffi::{c_char, c_void, CString},
+    fs,
+    path::Path,
+};
+#[derive(Clone, Deserialize)]
+pub struct Profile {
+    pub id: String,
+    pub title: String,
+    pub body: String,
+    pub description: String,
+    pub activity: f32,
+    pub affection: f32,
+    pub play: f32,
+    color: u32,
+    eyes: u32,
+    pattern: u32,
+    ears: u32,
+}
+pub fn catalog(root: &Path) -> Result<Vec<Profile>, String> {
+    let cats: Vec<Profile> =
+        serde_json::from_slice(&fs::read(root.join("cats.json")).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    if cats.is_empty()
+        || cats.iter().any(|c| {
+            !c.id.bytes().all(|b| b.is_ascii_alphanumeric())
+                || !matches!(c.body.as_str(), "Maine" | "Roux")
+        })
+    {
+        return Err("Catalogue invalide".into());
+    }
+    Ok(cats)
+}
+type Scene = *mut c_void;
+type Open = unsafe extern "C" fn(*const c_char, *const c_char, *const c_char) -> Scene;
+type Draw = unsafe extern "C" fn(Scene, *const f32, *mut u8) -> bool;
+pub type Sweep = extern "C" fn(f32, f32, f32, f32, f32) -> f32;
+type Follow = extern "C" fn(f32) -> f32;
+type End = unsafe extern "C" fn(Scene);
+pub struct Actor {
+    scene: Scene,
+    draw: Draw,
+    pub sweep: Sweep,
+    follow: Follow,
+    release: End,
+    _lib: libloading::Library,
+    clips: BTreeMap<String, [usize; 3]>,
+    poses: Vec<f32>,
+    last: String,
+    previous_phase: f32,
+    target: [f32; 2],
+    mix: f32,
+    from: [f32; 928],
+    m: [f32; 944],
+    buf: Vec<u8>,
+    short: bool,
+    pub paw: [f32; 2],
+    pub muzzle: [f32; 2],
+    pub grip: [f32; 2],
+}
+impl Drop for Actor {
+    fn drop(&mut self) {
+        unsafe { (self.release)(self.scene) }
+    }
+}
+impl Actor {
+    pub fn load(root: &Path, library: &Path, p: &Profile) -> Result<Self, String> {
+        let get = |name: &str| fs::read(root.join(name)).map_err(|e| format!("{name} · {e}"));
+        let clips: BTreeMap<String, [usize; 3]> =
+            serde_json::from_slice(&get("motion.json")?).map_err(|e| e.to_string())?;
+        let poses: Vec<_> = get(&format!("{}.skel", p.body))?
+            .chunks_exact(4)
+            .map(|p| f32::from_le_bytes(p.try_into().unwrap()))
+            .collect();
+        if poses.iter().any(|x| !x.is_finite())
+            || clips.values().any(|&[a, b, c]| {
+                b == 0 || c == 0 || a.saturating_add(b.saturating_mul(c)) > poses.len() / 928
+            })
+        {
+            return Err("Squelette invalide".into());
+        }
+        let mut m = [0.; 944];
+        let shape = get(&format!("Studio/{}.form", p.id))?;
+        if shape.len() < 16 {
+            return Err("Profil incomplet".into());
+        }
+        let morph = |i: usize| f32::from_le_bytes(shape[i * 4..i * 4 + 4].try_into().unwrap());
+        for (j, rgb, w) in [(928, p.color, p.pattern), (932, p.eyes, p.ears)] {
+            for i in 0..3 {
+                m[j + i] = ((rgb >> (16 - 8 * i)) & 255) as f32 / 255.
+            }
+            m[j + 3] = w as f32;
+        }
+        m[937] = 1.;
+        m[938] = (1. - morph(2)) * 0.077;
+        m[939] = morph(3);
+        m[940] = morph(0);
+        m[941] = morph(1);
+        unsafe {
+            let lib = libloading::Library::new(library).map_err(|e| e.to_string())?;
+            let open = *lib
+                .get::<Open>(b"praline_open_v1")
+                .map_err(|e| e.to_string())?;
+            let draw = *lib
+                .get::<Draw>(b"praline_draw_v1")
+                .map_err(|e| e.to_string())?;
+            let sweep = *lib
+                .get::<Sweep>(b"praline_sweep_v1")
+                .map_err(|e| e.to_string())?;
+            let follow = *lib
+                .get::<Follow>(b"praline_follow_v1")
+                .map_err(|e| e.to_string())?;
+            let release = *lib
+                .get::<End>(b"praline_release_v1")
+                .map_err(|e| e.to_string())?;
+            let names =
+                [root.to_string_lossy().as_ref(), &p.body, &p.id].map(|s| CString::new(s).unwrap());
+            let scene = open(names[0].as_ptr(), names[1].as_ptr(), names[2].as_ptr());
+            if scene.is_null() {
+                return Err("Initialisation de FERRO impossible".into());
+            }
+            Ok(Self {
+                scene,
+                draw,
+                sweep,
+                follow,
+                release,
+                _lib: lib,
+                clips,
+                poses,
+                last: String::new(),
+                previous_phase: 0.,
+                target: [48., 44.],
+                mix: 1.,
+                from: [0.; 928],
+                m,
+                buf: vec![0; 768 * 768 * 4],
+                short: p.body == "Roux",
+                paw: [0.; 2],
+                muzzle: [0.; 2],
+                grip: [0.; 2],
+            })
+        }
+    }
+    pub fn frame(
+        &mut self,
+        clip: &str,
+        t: f32,
+        variant: usize,
+        dt: f32,
+        aim: [f32; 2],
+    ) -> RgbaImage {
+        let [start, count, options] = self.clips[clip];
+        let time = if clip == "reach" {
+            // Shorter dwell at maximum extension, slower rise and descent.
+            let x = t.clamp(0., 1.);
+            x - 0.068 * (x * std::f32::consts::TAU).sin()
+        } else {
+            t
+        };
+        let phase = time.clamp(0., 1.) * (count - 1) as f32;
+        let i = phase.floor() as usize;
+        let at = (start + variant % options * count + i) * 928;
+        let next = if i + 1 < count { at + 928 } else { at };
+        // Do not jump the wrist or the gaze if the pointer crosses the
+        // entire desktop between two frames. Collision still uses the real target.
+        let follow = (self.follow)(dt);
+        for (v, w) in self.target.iter_mut().zip(aim) {
+            let next = w.clamp(-90., 145.);
+            *v += ((next - *v) * follow).clamp(-dt * 380., dt * 380.);
+        }
+        let aim = self.target;
+        let restart = t < self.previous_phase
+            && matches!(clip, "arch" | "nuzzle" | "recoil" | "flick" | "belly");
+        self.previous_phase = t;
+        if self.last != clip || restart {
+            self.from.copy_from_slice(&self.m[..928]);
+            self.mix = if self.last.is_empty()
+                || self.last == "turn"
+                || matches!(clip, "loaf" | "sleep" | "held")
+            {
+                1.
+            } else {
+                0.
+            };
+            self.last = clip.into();
+        }
+        self.mix = (self.mix
+            + dt / match clip {
+                "jump" | "bound" | "land" => 0.076,
+                "turn" | "swat" | "launch" | "catch" => 0.10,
+                _ => 0.18,
+            })
+        .min(1.);
+        let f = self.mix * self.mix * (3. - 2. * self.mix);
+        for k in 0..928 {
+            let a = self.poses[at + k];
+            let b = self.poses[next + k];
+            let q = a + (b - a) * phase.fract();
+            self.m[k] = if k >= 912 {
+                self.from[k] + f * (q - self.from[k])
+            } else {
+                q
+            };
+        }
+        let m = &mut self.m;
+        m[936] = m[924];
+        m[942] = m[925];
+        m[943] = m[926];
+        let (sn, cs) = m[912].sin_cos();
+        let (st, ct) = m[913].sin_cos();
+        let right = Vec3::new(sn, 0., cs);
+        let up = Vec3::new(cs * st, ct, -sn * st);
+        let bone = |m: &[f32], i: usize| Mat4::from_cols_slice(&m[i * 16..][..16]);
+        let foot = if self.short { 26 } else { 27 };
+        let tip = if self.short {
+            Vec3::new(-0.057, 0.026, 0.405)
+        } else {
+            Vec3::new(-0.065, 0.019, 0.376)
+        };
+        let start = self.clips["idle"][0] * 928;
+        crate::limbs::solve(m, &self.poses[start..], self.short, clip, t, variant, aim);
+        if f < 1. {
+            crate::limbs::transition(&self.from, m, f)
+        }
+        if matches!(clip, "look" | "focus" | "stalk" | "nuzzle") {
+            let pivot = bone(m, 55).transform_point3(Vec3::new(0., 0.46, 0.38));
+            let tilt = ((aim[1] - 55.) / 180.).clamp(-0.26, 0.25);
+            for (i, k) in [(55, 1.), (56, 0.5)] {
+                let rot = Mat4::from_rotation_x(-tilt * k * f);
+                let moved = Mat4::from_translation(pivot)
+                    * rot
+                    * Mat4::from_translation(-pivot)
+                    * bone(m, i);
+                m[i * 16..][..16].copy_from_slice(&moved.to_cols_array());
+            }
+        }
+        assert!(
+            unsafe { (self.draw)(self.scene, m.as_ptr(), self.buf.as_mut_ptr()) },
+            "FERRO"
+        );
+        let (mut x0, mut x1, mut y0, mut y1) = (768i32, 0i32, 768i32, 0i32);
+        for (y, line) in self.buf.chunks_exact(768 * 4).enumerate() {
+            // Exclude isolated fragments. The old alpha>0 bounds could let a stray
+            // triangle at the model origin lift the paws by more than 50 render pixels.
+            let mut pixels = line
+                .chunks_exact(4)
+                .enumerate()
+                .filter(|(_, v)| v[3] > 96)
+                .map(|(i, _)| i);
+            if let Some(x) = pixels.next() {
+                if let Some(sixth) = pixels.nth(4) {
+                    let last = pixels.next_back().unwrap_or(sixth);
+                    x0 = x0.min(x as i32);
+                    x1 = x1.max(last as i32);
+                    y0 = y0.min(y as i32);
+                    y1 = y as i32;
+                }
+            }
+        }
+        // Retain antialiasing and the fine ends of whiskers within this guard band.
+        x0 = (x0 - 14).max(0);
+        x1 = (x1 + 14).min(767);
+        y0 = (y0 - 8).max(0);
+        let mut out = RgbaImage::new(576, 432);
+        if x0 > x1 {
+            return out;
+        }
+        let center = 1. - (1. - m[922]).abs() + m[923];
+        let body = 24. + m[921];
+        let mut dx = (center * (288 - (x0 + x1) / 2) as f32
+            - (1. - center) * 1.5 * (64. + if m[922] > 1. { -body } else { body }))
+            as i32;
+        dx = dx.max(-x0).min(575 - x1);
+        let rise = if matches!(clip, "run" | "sprint") {
+            (507 - y1).max(0).min((395 - y1 + y0).max(0))
+        } else {
+            0
+        };
+        let dy = 395 - y1 - rise;
+        let point = |i, v: Vec3| {
+            let v = (bone(m, i) * v.extend(1.)).truncate();
+            [
+                ((96 + dx) as f32 + 336. * right.dot(v)) / 3.,
+                ((y1 - 384 + rise) as f32 + 336. * (up.dot(v) - 0.37)) / 3.,
+            ]
+        };
+        self.paw = point(foot, tip);
+        self.grip = point(15, Vec3::new(0., 0.491, 0.316));
+        self.muzzle = point(
+            55,
+            if self.short {
+                Vec3::new(0.002, 0.5, 0.558)
+            } else {
+                Vec3::new(0.018, 0.48, 0.494)
+            },
+        );
+        let start = x0.max(-dx);
+        let end = (x1 + 1).min(576 - dx);
+        for y in y0.max(-dy)..=y1.min(431 - dy) {
+            let at = ((y * 768 + start) * 4) as usize;
+            let to = (((y + dy) * 576 + start + dx) * 4) as usize;
+            let n = ((end - start) * 4) as usize;
+            out.as_mut()[to..to + n].copy_from_slice(&self.buf[at..at + n]);
+        }
+        out
+    }
+}
+impl Actor {
+    pub fn bowl(&self, water: bool, fill: f32, time: f32, front: bool) -> RgbaImage {
+        let mut out = RgbaImage::new(288, 192);
+        unsafe {
+            let draw = self
+                ._lib
+                .get::<unsafe extern "C" fn(bool, f32, f32, bool, *mut u8)>(b"praline_bowl_v1")
+                .unwrap();
+            draw(water, fill, time, front, out.as_mut_ptr());
+        }
+        out
+    }
+}

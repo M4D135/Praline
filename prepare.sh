@@ -23,5 +23,6 @@ if [[ ! -e work/Studio/.ready || Morphology.tsv -nt work/Studio/.ready || Atelie
     uv run --no-project --python 3.13 --with bpy==5.3.1 --with numpy==2.6.0 python Atelier.py
     touch work/Studio/.ready
 fi
+if [[ "${PRALINE_EXPORT_ONLY:-0}" == 1 ]]; then exit 0; fi
 cargo rustc --locked --manifest-path "$ferro/Cargo.toml" --target-dir "$PWD/.build/ferro" \
     -p ferro-rendu --lib --crate-type staticlib
