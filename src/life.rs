@@ -1,5 +1,6 @@
 use crate::{
     brain::{Act::*, Cat},
+    gesture::{Call, Stroke, Variety},
     surface::*,
 };
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,8 @@ pub struct Settings {
     pub windows: bool,
     pub inside: bool,
     pub toy: usize,
+    pub motion: bool,
+    pub panel: Option<[f32; 2]>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -24,6 +27,8 @@ impl Default for Settings {
             windows: true,
             inside: false,
             toy: 0,
+            motion: false,
+            panel: None,
         }
     }
 }
@@ -56,6 +61,9 @@ pub struct Life {
     pub ball: [f32; 2],
     pub speed: [f32; 2],
     pending_meal: Option<(&'static str, bool)>,
+    pending_call: Option<Rect>,
+    fall_origin: Option<(&'static str, f32)>,
+    last_loss: f32,
     prev_distance: Option<[f32; 2]>,
     ball_grabbed: bool,
     queue: std::collections::VecDeque<Move>,
@@ -65,15 +73,37 @@ pub struct Life {
     visited: Vec<Edge>,
     next_play: f32,
     next_ask: f32,
+    stroke: Stroke,
+    styles: [Variety; 6],
     last_pet: f32,
-    last_dx: f32,
-    flips: u8,
-    last_flip: f32,
+    call: Call,
+    next_call: f32,
+    call_until: f32,
+    invited: bool,
+    strikes: [Variety; 3],
+    bounce: Option<usize>,
+    pointer_ready: bool,
+    pub over_cat: bool,
     hit: bool,
     last_toy: [f32; 2],
-    interval: f32,
+    next_invite: f32,
+    last_notice: f32,
+    last_mark: Option<Edge>,
+    last_arrival: f32,
+    last_groom: f32,
+    explore_after: f32,
+    last_warning: f32,
+    motion_goal: Option<[f32; 2]>,
+    last_motion: f32,
+    pub save_error: bool,
+    pub motion_ready: bool,
+    pub motion_count: u64,
 }
 impl Life {
+    pub fn toggle_sound(&mut self) {
+        self.cfg.sound ^= true;
+        self.sound = None;
+    }
     pub fn new(cat: Cat, cfg: Settings, area: Rect) -> Self {
         let floor = Edge {
             x: area.x,
@@ -107,6 +137,9 @@ impl Life {
             ball: [x + 180., floor.y - 60.],
             speed: [-145., 0.],
             pending_meal: None,
+            pending_call: None,
+            fall_origin: None,
+            last_loss: -100.,
             prev_distance: None,
             ball_grabbed: false,
             queue: Default::default(),
@@ -116,13 +149,31 @@ impl Life {
             visited: vec![],
             next_play: 0.,
             next_ask: 25.,
-            last_pet: -1.,
-            last_dx: 0.,
-            flips: 0,
-            last_flip: 0.,
+            stroke: Stroke::default(),
+            styles: Default::default(),
+            last_pet: -10.,
+            call: Call::default(),
+            next_call: 0.,
+            call_until: 0.,
+            invited: false,
+            strikes: Default::default(),
+            bounce: None,
+            pointer_ready: false,
+            over_cat: false,
             hit: false,
             last_toy: [0., 0.],
-            interval: 0.,
+            next_invite: 20.,
+            last_notice: -50.,
+            last_mark: None,
+            last_arrival: -10.,
+            last_groom: -60.,
+            explore_after: 0.,
+            last_warning: -100.,
+            motion_goal: None,
+            last_motion: -10.,
+            save_error: false,
+            motion_ready: false,
+            motion_count: 0,
         }
     }
     pub fn scan(&mut self, area: Rect, edges: Vec<Edge>) {
@@ -165,7 +216,15 @@ impl Life {
                     return;
                 }
             } else {
+                let origin = self.y;
+                // Ignore momentary, unstable AX surfaces and rapid reflow.
+                let lost = self.ground != self.floor
+                    && self.tick - self.last_arrival > 0.85
+                    && self.tick - self.last_loss > 12.;
                 self.drop();
+                if lost {
+                    self.fall_origin = Some(("lost", origin));
+                }
                 return;
             }
             if self
@@ -187,6 +246,9 @@ impl Life {
             .iter()
             .any(|e| e.reachable(self.ground, s) && !self.visited.iter().any(|v| e.nearby(*v)));
         if self.ground == self.floor
+            && !self.stroke.touching
+            && self.tick > self.next_call
+            && self.tick >= self.explore_after
             && fresh
             && self.food.is_none()
             && self.cat.energy > 0.32
@@ -212,6 +274,13 @@ impl Life {
             .map(|m| (m.x, m.edge))
             .unwrap_or((self.x, self.ground));
         self.push(clip, d, x, e)
+    }
+    fn rise(&mut self) {
+        match self.active.clip {
+            "sleep" => self.wait("uncurl", 1.05),
+            "loaf" => self.wait("rise", 0.85),
+            _ => (),
+        }
     }
     fn turn(&mut self, x: f32) {
         if (x - self.x) * self.dir < -4. {
@@ -257,7 +326,10 @@ impl Life {
             self.turn(dest)
         }
         let effort = (dy.abs() / 305.).min(1.);
-        let load = 0.36 + 0.24 * effort;
+        let load = 0.3 + 0.24 * effort + fastrand::f32() * 0.105;
+        if dx.abs() < 170. && dy > 55. && self.cat.needs.memory.decision == Some(Explore) {
+            self.wait("look", 0.27 + 0.38 * fastrand::f32());
+        }
         self.wait("launch", load);
         self.push(
             if dy.abs() < 80. { "bound" } else { "jump" },
@@ -268,7 +340,13 @@ impl Life {
         self.wait("land", 0.34 + effort * 0.08);
     }
     fn stop(&mut self) {
+        self.pending_call = None;
+        self.fall_origin = None;
         self.food = None;
+        self.motion_goal = None;
+        self.bounce = None;
+        self.call_until = 0.;
+        self.invited = false;
         self.queue.clear();
         self.cat.needs.memory.pending = None;
         self.hit = false;
@@ -302,6 +380,9 @@ impl Life {
                 };
             }
         }
+        if let ("bound", Some(v)) = (m.clip, self.bounce) {
+            self.variant = v;
+        }
         if matches!(m.clip, "loaf" | "sleep") {
             self.cat.needs.memory.consolidate()
         }
@@ -320,7 +401,7 @@ impl Life {
         self.stop();
         self.pending_meal = None;
         if self.held || self.airborne() {
-            self.drop();
+            self.put_down();
             return;
         }
         if self.ground == self.floor {
@@ -336,11 +417,17 @@ impl Life {
             let held = self.phase * self.active.time;
             let reward =
                 0.36 * self.cat.needs.memory.traits[3] - held * 0.095 - self.cat.stimulation;
-            self.cat.needs.memory.learn(reward);
+            self.cat.learn(reward);
             self.cat.stimulation = (self.cat.stimulation + held * 0.044).min(1.3);
         }
+        let cause = if self.held {
+            Some(("fall", self.y))
+        } else {
+            self.fall_origin
+        };
         self.held = false;
         self.stop();
+        self.fall_origin = cause;
         self.x = self.floor.at(self.x, self.cfg.size);
         let below = self
             .edges
@@ -360,6 +447,49 @@ impl Life {
         self.wait("land", 0.32);
         self.next()
     }
+    pub fn put_down(&mut self) {
+        self.held = false;
+        self.fall_origin = None;
+        self.drop();
+    }
+    fn react_to_fall(&mut self, cue: &'static str, origin: f32) {
+        let height = (self.y - origin) / self.cfg.size;
+        let released = cue == "fall";
+        let [_, _, _, patience, bold, _] = self.cat.needs.memory.traits;
+        let threshold = if released { 92. + 52. * bold } else { 9. };
+        if height <= threshold {
+            return;
+        }
+        let memory = (-self.cat.needs.memory.affinity(cue)).max(0.);
+        let severity =
+            (if released { 0.35 } else { 0.29 } + (height - threshold) / 295. + 0.15 * memory)
+                .min(1.);
+        let c = &mut self.cat;
+        c.affect.pulse(2, severity * (1. - 0.39 * bold), cue);
+        c.affect.pulse(3, (severity + 0.29).min(1.), cue);
+        c.affect.pulse(6, severity * (1. - 0.44 * patience), cue);
+        c.trust = (c.trust - severity * if released { 0.12 } else { 0.052 }).max(0.);
+        c.affect.levels[1] = c.trust;
+        c.affect.causes[1] = cue.into();
+        c.stimulation = (c.stimulation + 0.37 * severity).min(1.2);
+        let action = c.choose(cue, severity, 0., &[Leave, Hiss]);
+        c.learn(-severity);
+        self.last_loss = self.tick;
+        self.next_play = self.tick + 4. + 7. * severity;
+        self.next_invite = self.tick + 34. + 60. * severity;
+        self.variant = self.styles[2].pick(2);
+        self.wait(if action == Hiss { "recoil" } else { "flick" }, 0.83);
+        let dir = if self.pointer_ready {
+            (self.x - self.last_toy[0]).signum()
+        } else {
+            -self.dir
+        };
+        self.walk(
+            self.x + dir * self.cfg.size * (57. + 62. * severity),
+            "walk",
+        );
+        self.wait("look", 1. + 1.2 * severity);
+    }
     pub fn lift(&mut self) {
         self.pause = false;
         self.stop();
@@ -372,58 +502,140 @@ impl Life {
         self.wait("held", 120.);
         self.next();
     }
-    pub fn pet(&mut self, cue: &str) {
-        if self.held
-            || self.pause
-            || self.food.is_some()
-            || self.airborne()
-            || self.tick - self.last_pet < 0.58
-        {
+    pub fn touch(&mut self, hand: Option<[f32; 2]>, on_fur: bool, muzzle: [f32; 2]) {
+        let ready = self.tick - self.last_pet >= if self.stroke.touching { 1.13 } else { 0.68 }
+            && self.tick - self.last_warning > 4.5
+            && !self.pause
+            && !self.held
+            && (!self.airborne() || self.active.clip == "launch")
+            && self.food.is_none();
+        let event = self
+            .stroke
+            .sample(hand, self.tick, self.cfg.size, ready && on_fur);
+        let Some([x, y]) = hand else {
             return;
+        };
+        self.next_play = self.next_play.max(self.tick + 1.25);
+        self.last_toy = [x, y];
+        self.call = Call::default();
+        let u = (x - self.x) * self.dir / self.cfg.size;
+        let v = (self.y - y) / self.cfg.size;
+        if on_fur {
+            self.aim = [u, v];
         }
-        if matches!(self.active.clip, "sleep" | "loaf") {
-            self.cat.stimulation = (self.cat.stimulation + 0.57).min(1.3);
-        }
+        let Some(speed) = event else {
+            return;
+        };
+        let front = u >= 14. || ((u - muzzle[0]).hypot(v - muzzle[1]) < 20. && v > 34.);
+        let cue = if front {
+            "head"
+        } else if u < -37. {
+            "tail"
+        } else if v < 29. {
+            "belly"
+        } else {
+            "back"
+        };
+        let preferred = if front && v < muzzle[1] - 3. {
+            1
+        } else if front && v > muzzle[1] + 6. {
+            2
+        } else if u < 0. {
+            3
+        } else {
+            0
+        };
+        self.pet(cue, speed, preferred);
+    }
+
+    pub fn pet(&mut self, cue: &str, speed: f32, preferred: usize) {
+        let disturbed = matches!(self.active.clip, "sleep" | "loaf");
+        let sensitive = matches!(cue, "belly" | "tail");
+        let rapid = ((speed - 45.) / 230.).clamp(0., 1.);
+        let repeated = self.tick - self.last_pet < 1.6;
         self.last_pet = self.tick;
         self.stop();
-        self.variant = (self.variant + 1 + fastrand::usize(..4)) % 5;
-        let old = self.cat.needs.memory.affinity(cue);
-        let act = self.cat.choose(cue, 0., 1., &[Cuddle, Leave, Hiss]);
+        self.rise();
         let p = self.cat.needs.memory.traits[3];
-        self.cat.stimulation = (self.cat.stimulation + 0.29 - 0.18 * p
-            + if matches!(cue, "belly" | "tail") {
-                0.27
+        let stress = 0.034
+            + rapid * 0.135
+            + if sensitive { 0.25 } else { 0. }
+            + if disturbed { 0.29 } else { 0. }
+            + if repeated { 0.053 } else { 0. };
+        self.cat.stimulation = (self.cat.stimulation + stress * (1.15 - p * 0.56)).min(1.3);
+        let wary = self.cat.affect.wary();
+        let calm = wary < 0.31 && !sensitive && self.cat.stimulation < 0.6 && rapid < 0.65;
+        let allowed: &[_] = if wary > 0.60 {
+            &[Leave]
+        } else if self.cat.stimulation >= 0.91 && (sensitive || rapid > 0.67 || disturbed) {
+            &[Leave, Hiss]
+        } else {
+            &[Cuddle, Leave]
+        };
+        let act = self.cat.choose(cue, 1. - rapid, 1., allowed);
+        self.cat.touch_load = (self.cat.touch_load + 0.116 - 0.032 * p).min(1.3);
+        let family = if act == Leave && calm {
+            0
+        } else if act == Cuddle {
+            if cue == "head" {
+                0
             } else {
-                0.
-            })
-        .min(1.3);
-        match act {
+                1
+            }
+        } else {
+            2
+        };
+        self.variant = self.styles[family].pick(preferred);
+        let v = self.variant;
+        let reward = match act {
             Cuddle => {
-                self.cat.trust = (self.cat.trust + 0.024).min(1.);
+                self.cat.trust = (self.cat.trust + 0.021 * (1. - rapid)).min(1.);
+                let clip = if cue == "head" { "nuzzle" } else { "arch" };
                 self.wait(
-                    if cue == "head" {
-                        "nuzzle"
-                    } else if cue == "belly" {
-                        "belly"
-                    } else {
-                        "arch"
-                    },
-                    1.26 + old * 0.4 + p * 0.46,
+                    clip,
+                    [1.34, 1.56, 1.16, 1.48, 1.74][v] + 0.24 * p - 0.18 * rapid,
                 );
-                self.cat.needs.memory.learn(0.9)
+                0.75 - 0.47 * rapid
             }
             Hiss => {
-                self.wait("recoil", 0.78);
-                self.cat.trust = (self.cat.trust - 0.028).max(0.);
-                self.cat.needs.memory.learn(-0.88)
+                self.last_warning = self.tick;
+                self.wait("recoil", 0.73 + v as f32 * 0.047);
+                self.cat.trust = (self.cat.trust - 0.012).max(0.);
+                -0.46
             }
             _ => {
-                self.wait("flick", 0.8);
-                self.cat.needs.memory.learn(-0.37)
+                // Declining a quiet contact is not another bad experience.
+                self.wait(
+                    if calm { "nuzzle" } else { "flick" },
+                    0.92 + 0.06 * v as f32,
+                );
+                if wary >= 0.31 {
+                    self.walk(self.x - self.dir * 64. * self.cfg.size, "walk");
+                    0.
+                } else if calm {
+                    self.cat.trust = (self.cat.trust + 0.009).min(1.);
+                    if self.cat.touch_load > 0.59 {
+                        let side = if self.x < (self.ground.x + self.ground.end) * 0.5 {
+                            1.
+                        } else {
+                            -1.
+                        };
+                        self.walk(self.x + side * 72. * self.cfg.size, "walk");
+                    }
+                    0.12
+                } else {
+                    -0.17
+                }
             }
-        }
+        };
+        self.cat.needs.drives.company *= if act == Cuddle { 0.21 } else { 0.64 };
+        self.next_invite = self.tick + 60.;
+        self.cat.learn(reward);
         self.next_play = self.tick + 2.;
         self.next();
+        if act != Cuddle && self.active.clip == "nuzzle" {
+            self.sound = None;
+        }
     }
     pub fn offer(&mut self, cue: &'static str, short: bool) {
         if self.held || self.food.is_some() || cue == "mint" && self.cat.needs.cooldown > 0. {
@@ -452,6 +664,7 @@ impl Life {
                 _ => &[Roll, Rub],
             },
         );
+        self.rise();
         if act == Look {
             self.wait("sniff", 1.3);
             self.next();
@@ -462,7 +675,7 @@ impl Life {
         } else {
             -1.
         };
-        let reach = if short { 44. } else { 36. };
+        let reach = if short { 48. } else { 44. };
         let room = (self.ground.end - self.ground.x) * 0.43;
         let x = (self.x + direction * (204. * s).min(room)).clamp(
             self.ground.x + (35. * s).min(room),
@@ -471,13 +684,22 @@ impl Life {
         let pos = self.ground.at(x - direction * reach * s, s);
         let side = direction;
         self.food = Some((cue, pos + side * reach * s, self.y));
+        self.cat.affect.pulse(7, 0.86, cue);
         if cue == "food" {
             self.wait("eager", 0.65 - 0.21 * self.cat.needs.memory.traits[5]);
         }
         if (pos - self.x).abs() <= 4. * s && side != self.dir {
             self.wait("turn", 0.44)
         } else {
-            self.walk(pos, if cue == "food" { "sprint" } else { "walk" });
+            let approach = if cue == "food" && (pos - self.x).abs() > 100. * s {
+                "sprint"
+            } else {
+                "walk"
+            };
+            self.walk(pos, approach);
+            if cue != "mint" {
+                self.wait("idle", if approach == "sprint" { 0.31 } else { 0.23 });
+            }
         }
         match act {
             Eat => self.wait("eat", 5.2),
@@ -501,64 +723,226 @@ impl Life {
             "jump" | "bound" | "land" | "launch" | "fall"
         )
     }
-    pub fn pursue(&mut self, point: [f32; 2], called: bool) {
-        if self.held
-            || self.pause
-            || self.airborne()
-            || self.food.is_some()
+    fn target(&self) -> [f32; 2] {
+        [
+            (self.last_toy[0] - self.x) * self.dir / self.cfg.size,
+            (self.y - self.last_toy[1]) / self.cfg.size,
+        ]
+    }
+    pub fn notice(&mut self, point: [f32; 2]) {
+        if !self.cfg.motion
+            || self.over_cat
+            || self.cfg.toy != 0
+            || self.tick - self.last_motion < 5.
             || self.tick < self.next_play
+            || self.pause
+            || self.held
+            || self.airborne()
+            || self.stroke.touching
+            || self.food.is_some()
             || self.cat.needs.memory.pending.is_some()
-                && !matches!(self.active.clip, "loaf" | "sleep")
+            || !matches!(self.active.clip, "idle" | "look" | "walk" | "sniff" | "run")
+        {
+            return;
+        }
+        let s = self.cfg.size;
+        let h = (self.y - point[1]) / s;
+        if !(0.0..132.).contains(&h) || (point[0] - self.x).abs() > 146. * s {
+            return;
+        }
+        self.last_motion = self.tick;
+        self.motion_count += 1;
+        self.pursue(point, false);
+        self.motion_goal = Some(point);
+    }
+    pub fn call_from_panel(&mut self, panel: Rect) {
+        if self.held || self.food.is_some() || self.pending_meal.is_some() {
+            return;
+        }
+        self.pause = false;
+        if self.airborne() && !(self.active.clip == "land" && self.phase >= 1.) {
+            self.pending_call = Some(panel);
+            return;
+        }
+        self.stop();
+        self.sound = Some("Miaou");
+        self.next_play = self.tick + 4.;
+        self.next_call = self.tick + 1.6;
+        let s = self.cfg.size;
+        let left = panel.x - self.ground.x;
+        let right = self.ground.end - panel.right();
+        let pos = if left > right {
+            panel.x - 60. * s
+        } else {
+            panel.right() + 60. * s
+        };
+        self.rise();
+        self.wait("look", 0.33);
+        self.walk(pos, "run");
+        self.wait("invite", 1.82);
+        self.next();
+    }
+    fn pursue(&mut self, point: [f32; 2], called: bool) {
+        if self.held || self.pause || self.food.is_some() || self.stroke.touching {
+            return;
+        }
+        if self.airborne() {
+            if called {
+                self.call_until = self.tick + 2.45;
+            }
+            return;
+        }
+        if called && (self.tick < self.next_call || self.tick - self.last_pet < 0.7) {
+            return;
+        }
+        if !called
+            && (self.over_cat && self.cfg.toy == 0
+                || self.tick < self.next_play
+                || self.cat.needs.memory.pending.is_some()
+                || matches!(
+                    self.active.clip,
+                    "loaf" | "sleep" | "turn" | "nuzzle" | "arch" | "recoil" | "flick" | "groom"
+                ))
         {
             return;
         }
         let s = self.cfg.size;
         let dx = (point[0] - self.x) / s;
         let dy = (self.y - point[1]) / s;
-        if !(-16.0..140.).contains(&dy) || dx.abs() > if called { 420. } else { 150. } {
+        if !called && (!(-4.0..140.).contains(&dy) || dx.abs() > 150.) {
             return;
         }
-        if matches!(self.active.clip, "loaf" | "sleep") && !called {
-            return;
+        self.stop();
+        self.rise();
+        self.last_toy = point;
+        if called {
+            self.next_call = self.tick + 1.4;
+            self.call_until = 0.;
+            self.sound = Some("Miaou");
+            // If called at another height, approach the closest real support.
+            // Re-evaluate the pointer on landing, never climb a blank wall.
+            if !(-8.0..140.).contains(&dy) {
+                let score = |e: Edge| {
+                    ((e.y - point[1]) - 48. * s).abs() + 0.58 * (point[0] - e.at(point[0], s)).abs()
+                };
+                if let Some(e) = self
+                    .edges
+                    .iter()
+                    .copied()
+                    .chain([self.floor])
+                    .filter(|e| {
+                        !e.nearby(self.ground)
+                            && e.reachable(self.ground, s)
+                            && score(*e) + 32. * s < score(self.ground)
+                    })
+                    .min_by(|a, b| score(*a).total_cmp(&score(*b)))
+                {
+                    self.wait("look", 0.34);
+                    self.jump(e);
+                    self.call_until = self.tick + 6.;
+                    self.next();
+                    return;
+                }
+            }
         }
-        self.queue.clear();
-        let cue = TOYS[self.cfg.toy];
-        let affinity = self.cat.needs.memory.affinity(cue);
+        let scene = self.tick == self.last_motion && !called;
+        let cue = if scene { "motion" } else { TOYS[self.cfg.toy] };
+        self.cat
+            .affect
+            .pulse(7, if called { 0.75 } else { 0.44 }, cue);
         let near = if called { 1. } else { 1. - dx.abs() / 280. };
-        let chosen = self
-            .cat
-            .choose(cue, if called { 1. } else { 0.4 }, near, &[Play, Look]);
-        self.next_play = self.tick + if self.cfg.toy == 0 { 3.4 } else { 1.55 };
-        self.variant = (self.variant + 1 + fastrand::usize(..4)) % 5;
-        self.wait("focus", 0.36 - 0.11 * affinity);
-        if chosen == Play {
-            if dx.abs() > 80. {
-                self.walk(
-                    point[0] - dx.signum() * 48. * s,
-                    if dx.abs() > 174. { "run" } else { "stalk" },
-                )
+        let act = self.cat.choose(
+            cue,
+            if called {
+                1.
+            } else if scene || self.cfg.toy != 0 {
+                0.86
             } else {
-                self.turn(point[0])
+                0.4
+            },
+            near,
+            &[Play, Look],
+        );
+        self.next_play = self.tick
+            + if act == Look {
+                1.3
+            } else if self.cfg.toy == 0 {
+                3.1
+            } else {
+                1.45
+            };
+        self.invited = called || self.cfg.toy != 0;
+        self.variant = self.styles[3].pick(if called { 1 } else { 0 });
+        self.wait("focus", [0.29, 0.43, 0.33, 0.51, 0.38][self.variant]);
+        self.next();
+    }
+    fn pursue_from_landing(&mut self) {
+        self.stop();
+        self.invited = true;
+        self.next_call = self.tick + 1.4;
+        self.cat.choose(TOYS[self.cfg.toy], 1., 1., &[Play, Look]);
+        self.wait("focus", 0.39);
+        self.next();
+    }
+    fn track(&mut self, approach: bool) {
+        let s = self.cfg.size;
+        let [dx, dy] = self.target();
+        let play = self.cat.needs.memory.decision == Some(Play);
+        let point = self.last_toy;
+        if approach && (play || self.invited) && (self.invited || dx.abs() < 170.) {
+            let stand_off = if dy > 62. { 38. } else { 47. };
+            if dx.abs() > stand_off + 9. {
+                let dest = point[0] - (dx * self.dir).signum() * stand_off * s;
+                self.walk(
+                    dest,
+                    if dx.abs() > 170. {
+                        "run"
+                    } else if self.variant == 1 {
+                        "walk"
+                    } else {
+                        "stalk"
+                    },
+                );
+            } else {
+                self.turn(point[0]);
             }
-            if dy > 103. {
-                self.wait("reach", 0.89);
-                let goal = self.ground.at(point[0] - dx.signum() * 31. * s, s);
-                self.wait("launch", 0.33);
-                self.push("bound", 0.51, goal, self.ground);
-                self.wait("land", 0.29)
+            if !self.queue.is_empty() {
+                return;
             }
+        }
+        // Check the actual target again after the approach. A petting hand
+        // or a cursor that has already gone must not receive a blind swipe.
+        if play && (23.0..=66.).contains(&dx) && (-3.0..=139.).contains(&dy) {
+            let (clip, index) = if dy < 27. {
+                ("catch", 0)
+            } else if dy > 61. {
+                ("reach", 2)
+            } else {
+                ("swat", 1)
+            };
+            let mut scores = self.cat.needs.memory.technique_scores(index);
+            scores[if self.invited { 2 } else { 4 }] += 0.21;
+            self.variant = self.strikes[index].weighted(scores);
+            let duration = [0.78, 0.87, 1.04, 0.91, 0.76][self.variant];
             self.wait(
-                if dy < 29. {
-                    "catch"
-                } else if dy > 62. {
-                    "reach"
+                clip,
+                if clip == "reach" {
+                    duration + 0.38
                 } else {
-                    "swat"
+                    duration
                 },
-                [0.65, 0.71, 0.87, 0.53, 0.79][self.variant],
+            );
+        } else {
+            self.cat.needs.memory.pending = None;
+            self.wait(
+                if self.variant == 2 && dy < 20. {
+                    "sniff"
+                } else {
+                    "look"
+                },
+                0.8 + 0.1 * self.variant as f32,
             );
         }
-        self.next();
     }
     pub fn pointer(&mut self, p: [f32; 2], down: bool, dt: f32) -> [f32; 2] {
         let mut point = p;
@@ -611,29 +995,52 @@ impl Life {
         }
         let dx = point[0] - self.last_toy[0];
         let dy = point[1] - self.last_toy[1];
-        if self.tick - self.last_flip > 0.95 {
-            self.flips = 0
+        let called = if down {
+            self.call = Call::default();
+            false
+        } else {
+            self.call.feed(p, self.tick)
+        };
+        let deferred = self.call_until > self.tick
+            && !self.airborne()
+            && !self.queue.iter().any(|m| m.clip == "launch");
+        if !down && dx.hypot(dy) > 1. && self.pointer_ready {
+            self.last_notice = self.tick;
         }
-        if dx.abs() > 3. {
-            if dx * self.last_dx < 0. {
-                self.flips += 1;
-                self.last_flip = self.tick
+        if let Some(target) = self.motion_goal {
+            if !called && !down {
+                self.last_toy = target;
+                self.aim = self.target();
+                return point;
             }
-            self.last_dx = dx
         }
-        let called = self.flips >= 3;
-        if !down && (called || self.cfg.toy != 0 || dx.hypot(dy) > 4.) {
-            self.pursue(point, called);
-            if called {
-                self.flips = 0
+        if !down
+            && (called || deferred || self.cfg.toy != 0 || self.pointer_ready && dx.hypot(dy) > 4.)
+        {
+            if deferred {
+                self.next_call = 0.;
             }
+            self.pursue(
+                if called || deferred { p } else { point },
+                called || deferred,
+            );
         }
+        self.pointer_ready = true;
         self.last_toy = point;
-        self.aim = [(point[0] - self.x) * self.dir / s, (self.y - point[1]) / s];
+        self.aim = self.target();
         point
     }
+    pub fn aim_now(&self) -> [f32; 2] {
+        if self.cat.needs.memory.pending.is_some() && self.cat.needs.memory.decision == Some(Play) {
+            self.target()
+        } else {
+            self.aim
+        }
+    }
     pub fn contact(&mut self, paw: [f32; 2], sweep: crate::art::Sweep) {
-        if self.hit || !matches!(self.active.clip, "swat" | "catch" | "reach") || self.phase < 0.18
+        if self.hit
+            || !matches!(self.pose().0, "swat" | "catch" | "reach")
+            || !(0.225..=0.76).contains(&self.phase)
         {
             return;
         }
@@ -668,6 +1075,7 @@ impl Life {
             .edges
             .iter()
             .filter(|e| !e.nearby(self.ground) && e.reachable(self.ground, s))
+            .filter(|e| !self.visited.iter().rev().take(2).any(|v| e.nearby(*v)))
             .copied()
             .collect();
         let seen = |e: Edge| self.visited.iter().any(|v| e.nearby(*v));
@@ -686,18 +1094,44 @@ impl Life {
         candidates.sort_by(|&a, &b| score(a).total_cmp(&score(b)));
         let first = candidates.first().copied();
         let fresh = first.is_some_and(|e| !seen(e));
-        let mut allowed = vec![Walk, Look, Sleep, Groom];
+        let mut allowed = vec![Walk, Look, Sleep];
+        if self.tick - self.last_groom >= 28. {
+            allowed.push(Groom);
+        }
         if self.ground.end - self.ground.x < 80. * s {
             allowed.retain(|a| *a != Walk);
         }
 
-        if first
-            .is_some_and(|e| fresh || self.ground == self.floor || (self.y - e.y).abs() >= 30. * s)
+        if self.tick >= self.explore_after
+            && first.is_some_and(|e| {
+                fresh || self.ground == self.floor || (self.y - e.y).abs() >= 30. * s
+            })
         {
             allowed.push(Explore)
         }
-        if self.ground != self.floor {
+        let drives = self.cat.needs.drives;
+        let familiar = self.last_mark.is_some_and(|e| e.nearby(self.ground));
+        if drives.mark > if familiar { 0.82 } else { 0.44 } {
             allowed.push(Rub);
+        }
+        if self.cat.affect.wary() < 0.24
+            && self.tick > self.next_invite
+            && drives.company > 0.68
+            && self.cat.stimulation < 0.42
+        {
+            allowed.push(Cuddle);
+        }
+        let [dx, dy] = self.target();
+        if self.tick > self.next_play
+            && !self.over_cat
+            && drives.play > 0.66
+            && self.tick - self.last_notice < 3.
+            && (24.0..142.).contains(&dx.abs())
+            && (0.0..118.).contains(&dy)
+        {
+            allowed.push(Play);
+        }
+        if self.ground != self.floor && self.tick >= self.explore_after {
             allowed.push(Leave)
         }
         let hungry = self.cat.needs.food < self.cat.needs.water;
@@ -725,8 +1159,25 @@ impl Life {
             0.,
             &allowed,
         );
+        self.variant = self.styles[4].pick(fastrand::usize(..5));
         let b = &self.cat.needs.memory;
         match chosen {
+            Cuddle => {
+                self.next_invite = self.tick + 78.;
+                if self.pointer_ready && self.tick - self.last_notice < 8. {
+                    let dir = (self.last_toy[0] - self.x).signum();
+                    let dist = ((self.last_toy[0] - self.x).abs() / s - 32.).clamp(0., 110.);
+                    self.walk(self.x + dir * dist * s, "walk")
+                }
+                self.wait("invite", 2.4);
+                self.wait("look", 1.3);
+            }
+            Play => {
+                self.cat.needs.memory.retarget_play(TOYS[self.cfg.toy]);
+                self.invited = false;
+                self.next_play = self.tick + 3.;
+                self.wait("focus", 0.45);
+            }
             Explore => self.jump(first.unwrap()),
             Leave => self.jump(self.floor),
             Ask => {
@@ -738,17 +1189,28 @@ impl Life {
                 self.wait(if flat { "curl" } else { "settle" }, 1.5);
                 self.wait(
                     if flat { "sleep" } else { "loaf" },
-                    7.5 + fastrand::f32() * 4.,
+                    9. + 13. * (1. - self.cat.energy) + fastrand::f32() * 6.,
                 );
+                self.wait(if flat { "uncurl" } else { "rise" }, 1.12);
                 self.wait("stretch", 1.5);
             }
-            Groom => self.wait("groom", 5.2),
-            Rub => self.wait("rub", 1.86),
+            Groom => {
+                self.last_groom = self.tick;
+                self.wait("groom", 4.65 + self.variant as f32 * 0.26);
+            }
+            Rub => {
+                self.wait("sniff", 0.45 + fastrand::f32() * 0.32);
+                self.wait("mark", 1.64 + fastrand::f32() * 0.72)
+            }
             Walk => {
-                let side = if self.x > (self.ground.x + self.ground.end) / 2. {
-                    -1.
-                } else {
+                let left = self.x - self.ground.x;
+                let right = self.ground.end - self.x;
+                let side = if left.min(right) > 107. * s && fastrand::f32() < 0.45 {
+                    self.dir
+                } else if right > left {
                     1.
+                } else {
+                    -1.
                 };
                 let x = self.x + side * (115. + fastrand::f32() * 300.) * s;
                 self.walk(
@@ -770,10 +1232,9 @@ impl Life {
                 1.44,
             ),
         }
-        if chosen != Explore && chosen != Sleep {
+        if !matches!(chosen, Explore | Sleep | Play | Rub) {
             self.cat.needs.memory.pending = None;
         }
-        self.variant = (self.variant + 1) % 5;
         self.next();
     }
     fn finish(&mut self) {
@@ -790,17 +1251,31 @@ impl Life {
                 .chain([self.floor])
                 .find(|e| e.nearby(planned) && e.supports(self.x, 22. * self.cfg.size))
             else {
-                self.cat.needs.memory.learn(-0.48);
+                self.cat.learn(-0.48);
                 self.drop();
                 return;
             };
             self.ground = edge;
+            self.last_arrival = self.tick;
+            // Observe the new surroundings before another autonomous jump.
+            // Direct calls, meals and loss of support remain responsive.
+            self.explore_after = self.tick
+                + 3.8
+                + (1. - self.cat.needs.memory.traits[0]) * 6.
+                + fastrand::f32() * 5.;
             self.y = edge.y;
             if edge != self.floor {
+                let novel = !self.visited.iter().any(|e| e.nearby(edge));
+                self.cat.needs.drives.explore *= if novel { 0.17 } else { 0.74 };
                 self.visited.push(edge);
                 if self.visited.len() > 7 {
                     self.visited.remove(0);
                 }
+            }
+        }
+        if clip == "fall" {
+            if let Some((cue, origin)) = self.fall_origin.take() {
+                self.react_to_fall(cue, origin);
             }
         }
         if clip == "land" {
@@ -808,12 +1283,66 @@ impl Life {
                 self.offer(kind, short);
                 return;
             }
+            if let Some(panel) = self.pending_call.take() {
+                self.call_from_panel(panel);
+                return;
+            }
+        }
+        if clip == "land" && self.cat.affect.wary() > 0.45 {
+            self.call_until = 0.;
+        }
+        if clip == "land" && self.call_until > self.tick {
+            self.next_call = 0.;
+            self.pursue_from_landing();
+            return;
+        }
+        let playing =
+            self.cat.needs.memory.decision == Some(Play) && self.cat.needs.memory.pending.is_some();
+        if playing {
+            // Count each complete attempt once. A missed reach and a
+            // successful rebound are two strokes but one play session.
+            if let Some(height) = ["catch", "swat", "reach"]
+                .iter()
+                .position(|&c| c == self.pose().0)
+            {
+                self.cat
+                    .needs
+                    .memory
+                    .stroke_result(height, self.variant, self.hit);
+            }
+        }
+        if self.queue.is_empty()
+            && (clip == "focus" || playing && matches!(clip, "turn" | "walk" | "stalk" | "run"))
+        {
+            self.track(clip == "focus");
+        }
+        if clip == "reach" && playing && !self.hit && self.invited {
+            let [x, y] = self.target();
+            if (23.0..=57.).contains(&x)
+                && (105.0..=139.).contains(&y)
+                && self.y - self.area.y > 155. * self.cfg.size
+            {
+                let dest = self.ground.at(
+                    self.last_toy[0] - self.dir * 38. * self.cfg.size,
+                    self.cfg.size,
+                );
+                self.bounce =
+                    Some(self.strikes[2].weighted(self.cat.needs.memory.technique_scores(2)));
+                self.wait("launch", 0.32);
+                self.push("bound", 0.79, dest, self.ground);
+                self.wait("land", 0.32);
+            }
         }
         if !self.queue.is_empty() {
             self.next();
             return;
         }
-        if let Some((kind, _, _)) = self.food.take() {
+        self.motion_goal = None;
+        if clip == "mark" {
+            self.last_mark = Some(self.ground);
+            self.cat.needs.drives.mark = 0.;
+            self.cat.learn(0.38);
+        } else if let Some((kind, _, _)) = self.food.take() {
             match kind {
                 "food" => self.cat.needs.food = 1.,
                 "water" => self.cat.needs.water = 1.,
@@ -823,27 +1352,32 @@ impl Life {
                 }
             }
             self.cat.trust = (self.cat.trust + 0.015).min(1.);
-            self.cat.needs.memory.learn(0.87);
-        } else if self.cat.needs.memory.decision == Some(Play)
-            && matches!(clip, "swat" | "catch" | "reach")
-        {
-            self.cat
-                .needs
-                .memory
-                .learn(if self.hit { 0.8 } else { -0.27 });
+            self.cat.learn(0.87);
+        } else if playing && (matches!(clip, "swat" | "catch" | "reach") || self.bounce.is_some()) {
+            self.cat.needs.drives.play *= if self.hit { 0.18 } else { 0.68 };
+            self.bounce = None;
+            self.cat.learn(if self.hit { 0.8 } else { -0.08 });
+            let rest = if self.hit && self.variant.is_multiple_of(2) {
+                "sniff"
+            } else {
+                "look"
+            };
             self.hit = false;
+            self.next_play = self.tick + if self.cfg.toy == 0 { 1.75 } else { 0.65 };
+            self.wait(rest, 0.56 + fastrand::f32() * 0.72);
+            self.next();
+            return;
         } else if self.cat.needs.memory.decision == Some(Explore) && clip == "land" {
-            self.cat.needs.memory.learn(0.42);
+            self.cat.learn(0.42);
         } else if self.cat.needs.memory.decision == Some(Sleep) && clip == "stretch" {
-            self.cat
-                .needs
-                .memory
-                .learn((self.cat.energy - 0.44).clamp(0., 0.55));
+            self.cat.learn((self.cat.energy - 0.44).clamp(0., 0.55));
         } else {
             self.cat.needs.memory.pending = None
         }
         if clip == "land" && self.ground != self.floor {
-            self.wait("sniff", 1.64);
+            self.variant = self.styles[5].pick(1);
+            let clip = ["sniff", "look", "idle", "sniff", "look"][self.variant];
+            self.wait(clip, 0.87 + fastrand::f32() * 1.23);
             self.next();
             return;
         }
@@ -854,10 +1388,9 @@ impl Life {
             return;
         }
         self.tick += dt;
-        self.interval += dt;
-        if self.interval > 40. {
-            self.visited.clear();
-            self.interval = 0.
+        if self.tick - self.last_arrival > 17. && !self.visited.is_empty() {
+            self.visited.remove(0);
+            self.last_arrival = self.tick;
         }
         let m = self.active;
         let clip = m.clip;
@@ -907,6 +1440,10 @@ impl Life {
             };
             self.x = self.start[0] + (m.x - self.start[0]) * f;
         }
+        if matches!(clip, "walk" | "stalk" | "run" | "sprint") {
+            let d = &mut self.cat.needs.drives.wander;
+            *d = (*d - (self.x - prev[0]).abs() / (430. * self.cfg.size)).max(0.);
+        }
         if matches!(clip, "jump" | "bound" | "fall") {
             let dy = m.edge.y - self.start[1];
             let room = (m.edge.y.min(self.start[1]) - self.area.y - 92. * self.cfg.size).max(0.);
@@ -940,10 +1477,7 @@ impl Life {
                         // A safe intermediate landing is still useful.
                         let new_perch =
                             edge != self.floor && !self.visited.iter().any(|e| e.nearby(edge));
-                        self.cat
-                            .needs
-                            .memory
-                            .learn(if new_perch { 0.25 } else { 0. });
+                        self.cat.learn(if new_perch { 0.25 } else { 0. });
                     }
                     self.queue.clear();
                     self.push("land", 0.36, x, edge);
@@ -954,11 +1488,26 @@ impl Life {
             }
         }
         if t >= 1. {
+            if self.stroke.touching
+                && self.queue.is_empty()
+                && !self.airborne()
+                && self.food.is_none()
+            {
+                self.wait("idle", 2.5);
+                self.next();
+                return;
+            }
             self.finish()
         }
     }
     pub fn pose(&self) -> (&'static str, f32) {
         let c = self.active.clip;
+        if matches!(c, "rise" | "uncurl") {
+            return (if c == "rise" { "settle" } else { "curl" }, 1. - self.phase);
+        }
+        if c == "bound" && self.bounce.is_some() {
+            return ("reach", self.phase);
+        }
         let cycles = match c {
             "walk" | "stalk" => ((self.active.x - self.start[0]).abs() / self.cfg.size / 71.)
                 .round()
@@ -976,6 +1525,11 @@ impl Life {
             } else {
                 self.phase
             };
+        let c = match c {
+            "mark" => "rub",
+            "invite" => "nuzzle",
+            _ => c,
+        };
         (c, if cycles > 1. { (p * cycles).fract() } else { p })
     }
 }
@@ -986,6 +1540,17 @@ mod tests {
         let mut cat = Cat::default();
         cat.restore(19, [1.; 3]);
         Life::new(cat, Settings::default(), Rect::new(0., 35., 1710., 989.))
+    }
+    #[test]
+    fn mute_clears_the_current_sound_and_survives_reload() {
+        let mut l = pet();
+        l.sound = Some("Ronron");
+        l.toggle_sound();
+        let cfg: Settings = serde_json::from_slice(&serde_json::to_vec(&l.cfg).unwrap()).unwrap();
+        assert!(l.sound.is_none() && !cfg.sound);
+        l.sound = Some("Miaou");
+        l.toggle_sound();
+        assert!(l.sound.is_none() && l.cfg.sound);
     }
     #[test]
     fn jumps_and_drops() {
@@ -1138,6 +1703,57 @@ mod tests {
         assert!(c.hit);
     }
     #[test]
+    fn call_from_panel_waits_for_a_safe_landing() {
+        let mut l = pet();
+        let e = Edge {
+            x: 310.,
+            y: 765.,
+            end: 1380.,
+        };
+        l.scan(l.area, vec![e]);
+        l.jump(e);
+        l.next();
+        for _ in 0..130 {
+            if l.active.clip == "jump" {
+                break;
+            }
+            l.update(0.02);
+        }
+        assert_eq!(l.active.clip, "jump");
+        l.call_from_panel(Rect::new(0., 100., 480., 600.));
+        assert_eq!(l.active.clip, "jump");
+        for _ in 0..400 {
+            l.update(0.02);
+            if l.active.clip == "invite" {
+                break;
+            }
+        }
+        assert_eq!(l.ground, e);
+        assert_eq!(l.active.clip, "invite");
+        assert!(l.pending_call.is_none());
+    }
+    #[test]
+    fn motor_feedback_only_counts_finished_strokes() {
+        let mut l = pet();
+        l.cat.choose("pointer", 1., 1., &[Play]);
+        l.wait("swat", 0.8);
+        l.next();
+        l.update(0.2);
+        l.stop();
+        assert_eq!(l.cat.needs.memory.techniques[1][0].attempts, 0);
+        l.cat.choose("pointer", 1., 1., &[Play]);
+        l.wait("swat", 0.8);
+        l.next();
+        l.hit = true;
+        for _ in 0..60 {
+            l.update(1. / 60.);
+        }
+        let b = &l.cat.needs.memory;
+        assert_eq!(b.techniques[1][0].attempts, 1);
+        assert_eq!(b.techniques[1][0].contacts, 1);
+        assert_eq!(b.attempts, 1);
+    }
+    #[test]
     fn waiting_meal_survives_a_jump() {
         let mut c = pet();
         let e = Edge {
@@ -1194,4 +1810,125 @@ mod tests {
         assert!(c.cat.needs.food < 0.6);
         assert_eq!(c.cat.needs.memory.count, 0);
     }
+    #[test]
+    fn one_press_is_one_experience_even_if_the_cat_moves() {
+        let mut l = pet();
+        l.cat.trust = 0.;
+        l.cat.needs.memory.weights.insert("head".into(), -1.6);
+        let point = [l.x + 30. * l.cfg.size, l.y - 51. * l.cfg.size];
+        for _ in 0..360 {
+            l.touch(Some(point), true, [38., 57.]);
+            l.update(1. / 60.);
+            assert!(matches!(l.active.clip, "idle" | "nuzzle"));
+        }
+        assert_eq!(l.cat.needs.memory.count, 1);
+        assert!(l.cat.trust > 0.);
+        assert!(l.cat.needs.drives.company < 0.31);
+    }
+    #[test]
+    fn gentle_head_strokes_do_not_trigger_paws_or_repeat() {
+        fastrand::seed(43);
+        let mut l = pet();
+        let mut history = vec![];
+        for _ in 0..16 {
+            l.tick += 2.;
+            l.cat.stimulation = 0.;
+            l.touch(
+                Some([l.x + 31. * l.cfg.size, l.y - 57. * l.cfg.size]),
+                true,
+                [38., 57.],
+            );
+            assert_eq!(l.active.clip, "nuzzle");
+            assert!(!history.iter().rev().take(2).any(|&v| v == l.variant));
+            history.push(l.variant);
+            l.touch(None, false, [0.; 2]);
+        }
+        history.sort();
+        history.dedup();
+        assert!(history.len() >= 4);
+    }
+    #[test]
+    fn slow_call_interrupts_autonomy_and_approaches_from_far_away() {
+        for hz in [30, 60, 120] {
+            let mut l = pet();
+            l.next_play = 999.;
+            let origin = l.x - 620.;
+            for step in 0..hz {
+                let x = origin + 32. * (step as f32 * std::f32::consts::TAU * 2. / hz as f32).sin();
+                l.pointer([x, l.y - 64.], false, 1. / hz as f32);
+                l.update(1. / hz as f32);
+            }
+            assert!(l.next_call > 1.);
+            assert!(l.invited);
+            for _ in 0..145 {
+                l.pointer([origin, l.y - 64.], false, 1. / 60.);
+                l.update(1. / 60.);
+            }
+            assert!(l.x - origin < 220.);
+        }
+    }
+    #[test]
+    fn no_phantom_swipe_after_pointer_leaves() {
+        let mut l = pet();
+        l.pursue([l.x + 55., l.y - 77.], true);
+        for _ in 0..100 {
+            l.pointer([10., 70.], false, 0.02);
+            l.update(0.02);
+            assert!(!matches!(l.active.clip, "swat" | "catch" | "reach"));
+        }
+    }
+    #[test]
+    fn bowl_has_a_fixed_center_and_clearance_in_both_directions() {
+        for short in [false, true] {
+            for size in [1., 1.6, 2.25] {
+                for side in [0.12, 0.89] {
+                    let mut l = pet();
+                    l.cfg.size = size;
+                    l.x = l.area.w * side;
+                    l.offer("food", short);
+                    let (_, cx, _) = l.food.unwrap();
+                    for _ in 0..600 {
+                        l.update(0.02);
+                        if l.food.is_none() {
+                            break;
+                        }
+                        assert_eq!(l.food.unwrap().1, cx);
+                        if l.active.clip == "eat" {
+                            let gap = (cx - l.x) * l.dir / size;
+                            assert!(gap - 16.5 > 23.);
+                            assert!((gap - if short { 48. } else { 44. }).abs() < 0.1);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn mark_is_satisfied_only_on_completion() {
+        let mut l = pet();
+        l.cat.needs.drives.mark = 0.99;
+        l.wait("mark", 0.9);
+        l.next();
+        l.update(0.4);
+        assert!(l.cat.needs.drives.mark > 0.95);
+        l.update(0.55);
+        assert_eq!(l.cat.needs.drives.mark, 0.);
+        assert_eq!(l.last_mark, Some(l.floor));
+    }
+    #[test]
+    fn screen_target_remains_separate_from_pointer() {
+        let mut l = pet();
+        let point = [l.x + 76., l.y - 56.];
+        l.notice(point);
+        assert_eq!(l.motion_count, 0);
+        l.cfg.motion = true;
+        l.notice(point);
+        l.pointer([0., 0.], false, 0.02);
+        assert_eq!(l.last_toy, point);
+        assert_eq!(l.cat.needs.memory.reason, "motion");
+    }
 }
+
+#[cfg(test)]
+#[path = "behavior.rs"]
+mod behavior;

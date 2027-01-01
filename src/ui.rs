@@ -16,16 +16,21 @@ const GOLD: u32 = 0xffbb75;
 const BG: u32 = 0x101822;
 const CARD: u32 = 0x1c2836;
 const RAIL: u32 = 0x314254;
+const COLORS: [u32; 8] = [
+    0xffde55, 0xb7e64e, 0x45d98c, 0x72deff, 0x7094ff, 0xd18aec, 0xff6d65, 0xffab47,
+];
 const SKY: u32 = 0x89bfff;
 #[derive(Clone, Copy)]
 pub enum Cmd {
     Tab(usize),
     History(usize),
     Preference(usize),
+    Emotion(usize),
     Pause,
     Close,
     Quit,
     Recall,
+    Call,
     Feed(&'static str),
     Select(usize),
     Page(usize),
@@ -43,6 +48,7 @@ pub struct Ui {
     page: usize,
     older: usize,
     pub preference: Option<usize>,
+    pub emotion: Option<usize>,
     portraits: Vec<RgbaImage>,
     pub bowls: Vec<RgbaImage>,
 }
@@ -59,7 +65,20 @@ fn tint(x: u32, y: u32, f: f32) -> u32 {
 fn small(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
     imageops::resize(img, w, h, imageops::FilterType::Lanczos3)
 }
+pub fn panel(area: Rect, [x, y]: [f32; 2]) -> Rect {
+    let ratio = (area.w / W).min(area.h / H).min(1.);
+    let (w, h) = (W * ratio, H * ratio);
+    Rect::new(
+        x.clamp(area.x, (area.right() - w).max(area.x)),
+        y.clamp(area.y, (area.bottom() - h).max(area.y)),
+        w,
+        h,
+    )
+}
 impl Ui {
+    pub fn image(&self) -> &RgbaImage {
+        &self.img
+    }
     pub fn new(root: &Path, cats: &[Profile]) -> Self {
         #[cfg(target_os = "macos")]
         let fonts = [450., 640.].map(|weight| {
@@ -99,11 +118,21 @@ impl Ui {
             page: 0,
             older: 0,
             preference: None,
+            emotion: None,
             portraits,
             bowls: vec![],
         }
     }
     pub fn hit(&self, x: f32, y: f32) -> Option<Cmd> {
+        if self.tab == 9 {
+            let (dx, dy) = (x - 137., 275. - y);
+            if (13.0..=104.).contains(&dx.hypot(dy)) {
+                return Some(Cmd::Emotion(
+                    ((dx.atan2(dy) / std::f32::consts::FRAC_PI_4).round() as i32).rem_euclid(8)
+                        as usize,
+                ));
+            }
+        }
         self.buttons
             .iter()
             .rev()
@@ -234,6 +263,145 @@ impl Ui {
                 .put_pixel((x * 2 + i) as u32, (y * 2 + j + 1) as u32, rgb(c));
         }
     }
+    fn flower(&mut self, x: i32, y: i32, r: i32, levels: &[f32; 8], selected: Option<usize>) {
+        for (i, &color) in COLORS.iter().enumerate() {
+            let (s, c) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+            let shade = tint(
+                0x16202c,
+                color,
+                if selected == Some(i) { 0.42 } else { 0.20 },
+            );
+            let light = tint(color, 0xffffff, 0.27);
+            let scale = 2. * r as f32;
+            for dy in -2 * r..=2 * r {
+                for dx in -2 * r..=2 * r {
+                    let a = (dx as f32 * s - dy as f32 * c) / scale;
+                    if !(0.12..1.).contains(&a) {
+                        continue;
+                    }
+                    let b = (dx as f32 * c + dy as f32 * s).abs() / scale;
+                    let width =
+                        (a * 0.39).min(0.246 * (1. - ((a - 0.58) / 0.42).powi(2)).max(0.).sqrt());
+                    if b >= width {
+                        continue;
+                    }
+                    let v = (a - 0.16) / 0.84;
+                    let fill = if v < levels[i] {
+                        tint(color, light, 1. - a)
+                    } else {
+                        shade
+                    };
+                    let stroke = if selected == Some(i) {
+                        light
+                    } else {
+                        tint(shade, color, 0.64)
+                    };
+                    let gap = (width - b) * scale;
+                    let band = r > 50 && ((v * 3.).fract() < 0.021);
+                    let col = if gap < 1.6 || (selected == Some(i) && gap < 3.) {
+                        stroke
+                    } else if band {
+                        tint(fill, BG, 0.45)
+                    } else {
+                        fill
+                    };
+                    self.img
+                        .put_pixel((2 * x + dx) as u32, (2 * y + dy) as u32, rgb(col));
+                }
+            }
+        }
+        let d = (r / 8).max(3);
+        self.rect(
+            x - d,
+            y - d,
+            2 * d,
+            2 * d,
+            d,
+            selected.map_or(INK, |i| COLORS[i]),
+        );
+    }
+    fn emotions(&mut self, life: &Life) {
+        let a = &life.cat.affect;
+        let i = self.emotion.unwrap_or_else(|| a.strongest());
+        let color = COLORS[i];
+        self.text(22, 109, 20, INK, "Roue de Plutchik", true, 260);
+        self.btn([327, 107, 135, 31], "‹ Mon chat", Cmd::Tab(0), false);
+        self.rect(20, 151, 443, 252, 16, CARD);
+        self.flower(137, 275, 104, &a.levels, Some(i));
+        for (j, &name) in crate::affect::NAMES.iter().enumerate() {
+            let y = 163 + j as i32 * 29;
+            if j == i {
+                self.rect(254, y - 1, 198, 27, 9, RAIL);
+            }
+            self.rect(264, y + 8, 10, 10, 5, COLORS[j]);
+            self.text(
+                282,
+                y + 4,
+                15,
+                if j == i { INK } else { SUB },
+                name,
+                j == i,
+                111,
+            );
+            self.text(
+                398,
+                y + 4,
+                14,
+                COLORS[j],
+                &format!("{:.0} %", 100. * a.levels[j]),
+                true,
+                50,
+            );
+            self.buttons
+                .push((Rect::new(254., (y - 1) as f32, 198., 27.), Cmd::Emotion(j)));
+        }
+        self.text(22, 419, 18, color, crate::affect::NAMES[i], true, 139);
+        let source = match a.causes[i].as_str() {
+            "" if i == 1 => "Lien avec toi",
+            "" => "Au repos",
+            "fall" => "Lâcher de haut",
+            "lost" => "Appui disparu",
+            cue => brain::cue_name(cue),
+        };
+        self.text(
+            163,
+            422,
+            14,
+            SUB,
+            &format!("Origine  ·  {source}"),
+            false,
+            296,
+        );
+        self.text(22, 451, 15, INK, crate::affect::EFFECTS[i], false, 439);
+        let b = &life.cat.needs.memory;
+        let activity = b
+            .context
+            .iter()
+            .skip(i)
+            .step_by(8)
+            .map(|v| v.abs())
+            .sum::<f32>()
+            / 128.;
+        self.text(
+            22,
+            487,
+            13,
+            SUB,
+            "128 neurones associés  ·  dernière décision",
+            false,
+            311,
+        );
+        self.text(
+            22,
+            511,
+            14,
+            INK,
+            &format!("Activation moyenne en valeur absolue   {:.2}", activity),
+            true,
+            308,
+        );
+        self.btn([340, 490, 122, 35], "Cerveau ›", Cmd::Tab(1), false);
+    }
     pub fn draw(&mut self, life: &Life, cats: &[Profile], ax: i32) -> &RgbaImage {
         use Cmd::*;
         #[cfg(windows)]
@@ -246,6 +414,7 @@ impl Ui {
         let b = &n.memory;
         let cfg = &life.cfg;
         let id = cats.iter().position(|p| p.id == cfg.id).unwrap_or(0);
+        self.rect(217, 6, 50, 3, 2, SUB);
         self.text(22, 16, 24, INK, "Praline", true, 95);
         self.rect(122, 27, 8, 8, 4, if life.pause { GOLD } else { MINT });
         self.text(
@@ -253,8 +422,12 @@ impl Ui {
             22,
             14,
             SUB,
-            if life.pause {
+            if life.save_error {
+                "Échec de sauvegarde"
+            } else if life.pause {
                 "En pause"
+            } else if cat.affect.wary() > 0.33 {
+                "Méfiant"
             } else {
                 action(life.active.clip)
             },
@@ -268,15 +441,24 @@ impl Ui {
             false,
         );
         self.btn([425, 13, 38, 32], "×", Close, false);
-        for (i, t) in ["Mon chat", "Cerveau", "Caractère", "Réglages"]
-            .iter()
-            .enumerate()
+        for (i, (tab, t)) in [
+            (0, "Mon chat"),
+            (7, "Envies"),
+            (1, "Cerveau"),
+            (2, "Caractère"),
+            (3, "Réglages"),
+        ]
+        .iter()
+        .enumerate()
         {
             self.btn(
-                [20 + i as i32 * 112, 58, 107, 34],
+                [20 + i as i32 * 90, 58, 85, 34],
                 t,
-                Tab(i),
-                self.tab == i || matches!(self.tab, 5 | 6) && i == 1 || self.tab == 4 && i == 0,
+                Tab(*tab),
+                self.tab == *tab
+                    || matches!(self.tab, 5 | 8) && *tab == 1
+                    || self.tab == 6 && *tab == 2
+                    || matches!(self.tab, 4 | 9) && *tab == 0,
             )
         }
         match self.tab {
@@ -285,13 +467,17 @@ impl Ui {
                 imageops::overlay(&mut self.img, &self.portraits[id], 54, 239);
                 self.buttons
                     .push((Rect::new(21., 108., 440., 116.), Tab(4)));
-                self.text(153, 123, 20, INK, &cats[id].title, true, 294);
-                self.text(153, 152, 15, SUB, &cats[id].description, false, 281);
+                self.text(153, 123, 20, INK, &cats[id].title, true, 189);
+                self.text(153, 152, 15, SUB, &cats[id].description, false, 190);
                 self.btn([153, 179, 161, 31], "Choisir un chat", Tab(4), false);
+                self.flower(405, 154, 38, &cat.affect.levels, None);
+                self.text(369, 197, 14, INK, "Émotions ›", true, 82);
+                self.buttons
+                    .push((Rect::new(352., 110., 109., 113.), Tab(9)));
                 self.bar(24, 245, 199, "Satiété", n.food, GOLD);
                 self.bar(257, 245, 199, "Hydratation", n.water, SKY);
                 self.bar(24, 292, 199, "Énergie", cat.energy, MINT);
-                self.bar(257, 292, 199, "Confiance", cat.trust, 0xe5a9df);
+                self.bar(257, 292, 199, "Lien avec toi", cat.trust, 0xe5a9df);
                 for (i, (k, t)) in [
                     ("food", "Servir un repas"),
                     ("water", "Donner à boire"),
@@ -322,6 +508,59 @@ impl Ui {
                         Toy(i),
                         cfg.toy == i,
                     )
+                }
+            }
+            9 => self.emotions(life),
+            7 => {
+                let d = n.drives;
+                self.text(22, 111, 20, INK, "Envies du moment", true, 285);
+                self.text(
+                    22,
+                    145,
+                    14,
+                    SUB,
+                    "Plus la jauge monte, plus ce comportement devient probable.",
+                    false,
+                    440,
+                );
+                let items = [
+                    ("Manger", 1. - n.food, GOLD, "Il réclame un repas."),
+                    ("Boire", 1. - n.water, SKY, "Il cherche sa gamelle d’eau."),
+                    (
+                        "Dormir",
+                        1. - cat.energy,
+                        0xc3b7ff,
+                        "Il cherche un endroit calme.",
+                    ),
+                    (
+                        "Être caressé",
+                        d.company,
+                        0xe5a9df,
+                        "Il vient présenter sa joue.",
+                    ),
+                    ("Jouer", d.play, GOLD, "Il guette un mouvement."),
+                    ("Se balader", d.wander, MINT, "Il se dégourdit les pattes."),
+                    (
+                        "Explorer",
+                        d.explore,
+                        SKY,
+                        if life.reachable == 0 {
+                            "Il attend un appui à portée."
+                        } else {
+                            "Il cherche un nouveau rebord."
+                        },
+                    ),
+                    (
+                        "Marquer",
+                        d.mark,
+                        0xe5a9df,
+                        "Il frotte sa joue sur un appui.",
+                    ),
+                ];
+                for (i, (label, value, color, desc)) in items.into_iter().enumerate() {
+                    let y = 182 + i as i32 * 46;
+                    self.bar(22, y, 183, label, value, color);
+                    self.text(226, y + 3, 14, SUB, desc, false, 237);
                 }
             }
             1 => {
@@ -375,7 +614,7 @@ impl Ui {
                 }
                 for (rank, (act, score)) in b.ranked.iter().take(3).enumerate() {
                     let y = 190 + rank as i32 * 60;
-                    let c = if rank == 0 { MINT } else { SUB };
+                    let c = if Some(*act) == b.decision { MINT } else { SUB };
                     self.rect(324, y + 9, 8, 8, 4, c);
                     self.text(341, y, 14, c, act.label(), true, 112);
                     self.text(341, y + 19, 13, SUB, &format!("{score:+.2}"), false, 110);
@@ -446,14 +685,79 @@ impl Ui {
                     435,
                 );
                 self.btn([22, 508, 215, 32], "Courbe d’apprentissage ›", Tab(5), true);
+                self.btn([247, 508, 215, 32], "Gestes de chasse ›", Tab(8), false);
+            }
+            8 => {
+                self.text(22, 111, 20, INK, "Gestes de chasse", true, 280);
+                self.btn([346, 108, 116, 30], "‹ Activité", Tab(1), false);
                 self.text(
-                    250,
-                    516,
-                    13,
+                    22,
+                    147,
+                    14,
                     SUB,
-                    &format!("{} contacts sur {} tentatives", b.contacts, b.attempts),
+                    &format!("{} contacts en {} séquences de jeu", b.contacts, b.attempts),
                     false,
-                    210,
+                    440,
+                );
+                self.rect(20, 180, 443, 273, 15, CARD);
+                self.text(34, 196, 13, SUB, "Mouvement", true, 109);
+                for (col, title) in ["Au sol", "À mi-hauteur", "En hauteur"].iter().enumerate() {
+                    let x = 151 + 103 * col as i32;
+                    self.text(x, 196, 13, SUB, title, true, 101);
+                    for (i, t) in b.techniques[col].iter().enumerate() {
+                        let y = 229 + i as i32 * 45;
+                        if col == 0 {
+                            let name = ["Direct", "Retardé", "Double", "Balayé", "Rapide"][i];
+                            self.text(34, y + 3, 15, INK, name, true, 110);
+                        }
+                        let color = [SKY, MINT, GOLD][col];
+                        let value = if t.attempts > 0 {
+                            format!("{} / {}", t.contacts, t.attempts)
+                        } else {
+                            "—".into()
+                        };
+                        self.text(
+                            x,
+                            y,
+                            14,
+                            if t.attempts > 0 { INK } else { SUB },
+                            &value,
+                            true,
+                            92,
+                        );
+                        self.rect(x, y + 21, 84, 5, 2, RAIL);
+                        if t.contacts > 0 {
+                            let ratio = t.contacts as f32 / t.attempts as f32;
+                            self.rect(x, y + 21, (84. * ratio).round().max(2.) as i32, 5, 2, color);
+                        }
+                    }
+                }
+                self.text(
+                    23,
+                    469,
+                    14,
+                    INK,
+                    "Contacts / essais depuis le début du suivi des gestes",
+                    true,
+                    437,
+                );
+                self.text(
+                    23,
+                    496,
+                    14,
+                    SUB,
+                    "Le chat privilégie les gestes qui ont réussi dans une",
+                    false,
+                    437,
+                );
+                self.text(
+                    23,
+                    517,
+                    14,
+                    SUB,
+                    "situation similaire et continue à en essayer d’autres.",
+                    false,
+                    437,
                 );
             }
             2 => {
@@ -529,9 +833,11 @@ impl Ui {
                     ("Rebords des fenêtres", cfg.windows),
                     ("Éléments dans les apps", cfg.inside),
                     ("Sons du chat", cfg.sound),
+                    #[cfg(target_os = "macos")]
+                    ("Mouvements à proximité", cfg.motion),
                 ];
                 for (i, (label, on)) in rows.iter().enumerate() {
-                    let y = 195 + i as i32 * 44;
+                    let y = 188 + i as i32 * 37;
                     #[cfg(windows)]
                     if i == 0 || i == 2 {
                         continue;
@@ -578,15 +884,17 @@ impl Ui {
                     false,
                     412,
                 );
-                self.text(
-                    23,
-                    483,
-                    14,
-                    SUB,
-                    "Clic gauche pour caresser, clic droit pour porter.",
-                    false,
-                    435,
-                );
+                #[cfg(target_os = "macos")]
+                {
+                    let info = if !cfg.motion {
+                        "Analyse locale de l’écran, sans lecture du texte.".into()
+                    } else if !life.motion_ready {
+                        "Accès à l’écran requis dans Réglages Système.".into()
+                    } else {
+                        format!("Écran · {} mouvements remarqués", life.motion_count)
+                    };
+                    self.text(23, 480, 14, SUB, &info, false, 435);
+                }
                 self.text(
                     23,
                     509,
@@ -696,9 +1004,9 @@ impl Ui {
                     );
                 }
                 for (i, &c) in brain::CUES.iter().enumerate() {
-                    let x = 20 + (i % 3) as i32 * 150;
-                    let y = 348 + (i / 3) as i32 * 38;
-                    self.btn([x, y, 143, 32], brain::cue_name(c), Preference(i), idx == i);
+                    let x = 20 + (i % 4) as i32 * 112;
+                    let y = 344 + (i / 4) as i32 * 40;
+                    self.btn([x, y, 106, 34], brain::cue_name(c), Preference(i), idx == i);
                 }
             }
             5 => {
@@ -862,8 +1170,15 @@ impl Ui {
             }
         }
         self.rect(21, 551, 441, 1, 0, RAIL);
-        self.btn([21, 561, 160, 29], "Rappeler au sol", Recall, false);
-        self.btn([368, 561, 93, 29], "Quitter", Quit, false);
+        self.btn([21, 560, 141, 31], "Rappeler au sol", Recall, false);
+        self.btn([170, 560, 87, 31], "Appeler", Call, false);
+        self.btn(
+            [265, 560, 107, 31],
+            if cfg.sound { "Son actif" } else { "Son coupé" },
+            Toggle(3),
+            cfg.sound,
+        );
+        self.btn([380, 560, 81, 31], "Quitter", Quit, false);
         &self.img
     }
 }
@@ -873,6 +1188,8 @@ pub fn action(c: &str) -> &str {
         "jump" | "launch" | "land" | "bound" => "En exploration",
         "sleep" | "loaf" | "curl" | "settle" => "Au repos",
         "groom" => "Toilette",
+        "invite" => "Demande un câlin",
+        "mark" => "Marque son territoire",
         "look" | "focus" | "sniff" => "Aux aguets",
         "swat" | "catch" | "reach" => "En chasse",
         "eat" => "À table",

@@ -94,7 +94,7 @@ fn eligible(role: &str, r: Rect, clip: Rect, area: Rect) -> Option<Edge> {
         y: v.y.round(),
     })
 }
-unsafe fn read(f: Focus) -> Vec<Edge> {
+unsafe fn read(f: Focus, support: Option<Edge>) -> Vec<Edge> {
     let app = Owned(AXUIElementCreateApplication(f.pid));
     if app.0.is_null() {
         return vec![];
@@ -168,6 +168,18 @@ unsafe fn read(f: Focus) -> Vec<Edge> {
             }
         }
     };
+    // A long AX tree can exhaust the time budget before the regular grid
+    // reaches the cat. Recheck the occupied or targeted ledge first.
+    if let Some(e) = support {
+        let x = (e.x + e.end) * 0.5;
+        let y = e.y + 7.;
+        if f.window.contains(x, y) {
+            let mut hit = Owned(NULL);
+            if AXUIElementCopyElementAtPosition(app.0, x, y, &mut hit.0) == 0 {
+                inspect(hit);
+            }
+        }
+    }
     let attr = CFString::new("AXFocusedUIElement");
     let mut focus = Owned(NULL);
     if AXUIElementCopyAttributeValue(app.0, attr.as_CFTypeRef(), &mut focus.0) == 0 {
@@ -193,21 +205,21 @@ unsafe fn read(f: Focus) -> Vec<Edge> {
     distinct(edges)
 }
 pub struct Observer {
-    tx: SyncSender<(u64, Focus)>,
+    tx: SyncSender<(u64, Focus, Option<Edge>)>,
     rx: Receiver<(u64, Vec<Edge>)>,
     epoch: u64,
     current: Option<Focus>,
-    miss: bool,
+    previous: Vec<Edge>,
     pub edges: Vec<Edge>,
 }
 impl Observer {
     pub fn new() -> Self {
-        let (tx, req) = mpsc::sync_channel::<(u64, Focus)>(1);
+        let (tx, req) = mpsc::sync_channel::<(u64, Focus, Option<Edge>)>(1);
         let (ans, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            while let Ok((id, f)) = req.recv() {
+            while let Ok((id, f, support)) = req.recv() {
                 let result = if trusted() {
-                    unsafe { read(f) }
+                    unsafe { read(f, support) }
                 } else {
                     vec![]
                 };
@@ -221,30 +233,45 @@ impl Observer {
             rx,
             epoch: 0,
             current: None,
-            miss: false,
+            previous: vec![],
             edges: vec![],
         }
     }
-    pub fn refresh(&mut self, focus: Option<Focus>) {
+    pub fn refresh(&mut self, focus: Option<Focus>, priority: Edge) {
         if self.current != focus {
             self.epoch += 1;
             self.current = focus;
             self.edges.clear();
-            self.miss = false
+            self.previous.clear();
         }
         while let Ok((id, edges)) = self.rx.try_recv() {
             if id != self.epoch {
                 continue;
             }
-            if edges.is_empty() && !self.edges.is_empty() && !self.miss {
-                self.miss = true;
-                continue;
+            // Confirm new perches in two samples. Tolerate a single incomplete
+            // scan on the same window, including a partial AX traversal.
+            let mut stable: Vec<_> = edges
+                .iter()
+                .copied()
+                .filter(|e| {
+                    self.previous
+                        .iter()
+                        .chain(&self.edges)
+                        .any(|p| e.nearby(*p))
+                })
+                .collect();
+            for e in &self.edges {
+                if self.previous.iter().any(|p| p.nearby(*e)) && !edges.iter().any(|p| p.nearby(*e))
+                {
+                    stable.push(*e);
+                }
             }
-            self.miss = false;
-            self.edges = edges;
+            self.previous = edges;
+            self.edges = stable;
         }
         if let Some(f) = focus {
-            let _ = self.tx.try_send((self.epoch, f));
+            let check = self.edges.iter().find(|e| e.nearby(priority)).copied();
+            let _ = self.tx.try_send((self.epoch, f, check));
         }
     }
 }

@@ -25,7 +25,7 @@ pub struct Mesh {
 impl Mesh {
     fn load(root: &Path, body: &str, id: &str) -> Result<Self, String> {
         let get = |name: String| fs::read(root.join(name)).map_err(|e| e.to_string());
-        let v = get(format!("{body}.verts"))?;
+        let mut v = get(format!("{body}.verts"))?;
         let i = get(format!("{body}.indices"))?;
         let shape = get(format!("Studio/{id}.form"))?;
         let n = v.len() / 52;
@@ -40,10 +40,53 @@ impl Mesh {
         {
             return Err("Maillage incompatible".into());
         }
+        groom_normals(&mut v, &i);
         let tex = image::open(root.join(format!("{body}.jpg")))
             .map_err(|e| e.to_string())?
             .into_rgba8();
         Ok(Self { v, i, shape, tex })
+    }
+}
+// Smooth the lighting frame of the fine fur triangles once in bind space.
+// Only adjacent faces exchange normals, so neither the silhouette nor the
+// two sides of a folded ear get blurred together in screen space.
+fn groom_normals(vertices: &mut [u8], indices: &[u8]) {
+    let mut normals: Vec<[f32; 3]> = vertices
+        .chunks_exact(52)
+        .map(|p| {
+            std::array::from_fn(|k| {
+                let i = 12 + k * 4;
+                f32::from_le_bytes(p[i..i + 4].try_into().unwrap())
+            })
+        })
+        .collect();
+    let mut sums = vec![[0.; 3]; normals.len()];
+    for _ in 0..3 {
+        sums.fill([0.; 3]);
+        for tri in indices.chunks_exact(12) {
+            let [a, b, c] = std::array::from_fn(|k| {
+                u32::from_le_bytes(tri[4 * k..4 * k + 4].try_into().unwrap()) as usize
+            });
+            for k in 0..3 {
+                let sum = normals[a][k] + normals[b][k] + normals[c][k];
+                sums[a][k] += sum;
+                sums[b][k] += sum;
+                sums[c][k] += sum;
+            }
+        }
+        for (n, s) in normals.iter_mut().zip(&sums) {
+            let length = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
+            if length > 0.0001 {
+                for k in 0..3 {
+                    n[k] = s[k] / length;
+                }
+            }
+        }
+    }
+    for (p, n) in vertices.chunks_exact_mut(52).zip(normals) {
+        for (dst, v) in p[12..24].chunks_exact_mut(4).zip(n) {
+            dst.copy_from_slice(&v.to_le_bytes());
+        }
     }
 }
 fn passes(m: &[f32]) -> [u32; 5] {

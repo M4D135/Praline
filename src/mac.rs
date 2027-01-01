@@ -348,11 +348,11 @@ impl Host {
                 }
                 let kind: usize = msg_send![e, type];
                 match kind {
-                    1 => taps |= 1,
-                    3 => taps |= 2,
+                    1 | 6 => taps |= 1,
+                    3 | 7 => taps |= 2,
                     _ => {}
                 }
-                if matches!(kind, 1 | 3) {
+                if matches!(kind, 1 | 3 | 6 | 7) {
                     let window: Id = msg_send![e, window];
                     if !window.is_null() && self.panels.iter().any(|panel| panel.window == window) {
                         let point: Point = msg_send![e, locationInWindow];
@@ -380,7 +380,17 @@ impl Host {
             )
         }
     }
-    pub fn scan(&mut self, s: f32, windows_on: bool, inside: bool, icons: bool) -> Vec<Edge> {
+    pub fn on_ax(&self, e: Edge) -> bool {
+        self.observer.edges.iter().any(|a| a.nearby(e))
+    }
+    pub fn scan(
+        &mut self,
+        s: f32,
+        windows_on: bool,
+        inside: bool,
+        icons: bool,
+        priority: Edge,
+    ) -> Vec<Edge> {
         unsafe {
             let (area, top) = screen();
             self.top = top;
@@ -399,7 +409,7 @@ impl Host {
             };
             let active = inside && windows_on;
             let trusted = active && ax::trusted();
-            self.observer.refresh(front.filter(|_| trusted));
+            self.observer.refresh(front.filter(|_| trusted), priority);
             let candidates: Vec<_> = self
                 .observer
                 .edges
@@ -450,12 +460,18 @@ impl Host {
             let _: () = msg_send![self.panels[i].window,orderOut:NIL];
         }
     }
-    pub fn sound(&mut self, path: &Path) {
+    pub fn silence(&mut self) {
         unsafe {
             if !self.voice.is_null() {
                 let _: BOOL = msg_send![self.voice, stop];
                 let _: () = msg_send![self.voice, release];
+                self.voice = NIL;
             }
+        }
+    }
+    pub fn sound(&mut self, path: &Path) {
+        self.silence();
+        unsafe {
             let a: Id = msg_send![class!(NSSound), alloc];
             self.voice = msg_send![a,initWithContentsOfFile:obj(&ns(&path.to_string_lossy())) byReference:YES];
             let _: BOOL = msg_send![self.voice, play];

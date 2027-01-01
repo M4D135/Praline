@@ -59,6 +59,7 @@ pub struct Actor {
     buf: Vec<u8>,
     short: bool,
     pub paw: [f32; 2],
+    pub pads: [[f32; 2]; 4],
     pub muzzle: [f32; 2],
     pub grip: [f32; 2],
 }
@@ -95,7 +96,6 @@ impl Actor {
             }
             m[j + 3] = w as f32;
         }
-        m[937] = 1.;
         m[938] = (1. - morph(2)) * 0.077;
         m[939] = morph(3);
         m[940] = morph(0);
@@ -141,6 +141,7 @@ impl Actor {
                 buf: vec![0; 768 * 768 * 4],
                 short: p.body == "Roux",
                 paw: [0.; 2],
+                pads: [[0.; 2]; 4],
                 muzzle: [0.; 2],
                 grip: [0.; 2],
             })
@@ -154,7 +155,12 @@ impl Actor {
         dt: f32,
         aim: [f32; 2],
     ) -> RgbaImage {
-        let [start, count, options] = self.clips[clip];
+        let base = match clip {
+            "nuzzle" => "idle",
+            "recoil" => "flick",
+            _ => clip,
+        };
+        let [start, count, options] = self.clips[base];
         let time = if clip == "reach" {
             // Shorter dwell at maximum extension, slower rise and descent.
             let x = t.clamp(0., 1.);
@@ -208,6 +214,9 @@ impl Actor {
             };
         }
         let m = &mut self.m;
+        // A continuous clock for the rib cage and ears. It must not reset
+        // at a clip boundary or when a walk cycle loops.
+        m[937] = (m[937] + dt.max(0.)).rem_euclid(std::f32::consts::TAU * 100.);
         m[936] = m[924];
         m[942] = m[925];
         m[943] = m[926];
@@ -223,11 +232,18 @@ impl Actor {
             Vec3::new(-0.065, 0.019, 0.376)
         };
         let start = self.clips["idle"][0] * 928;
+        crate::limbs::expression(m, clip, t, variant, aim);
+        if matches!(clip, "look" | "idle" | "walk" | "sniff") {
+            let clock = m[937];
+            let phase = (0.94 * clock + 1.32 * (clock * 0.29).sin() + 2.8).cos();
+            let blink = ((phase - 0.987) / 0.013).clamp(0., 1.);
+            m[918] = (m[918] * (1. - f)).max(blink * blink * f);
+        }
         crate::limbs::solve(m, &self.poses[start..], self.short, clip, t, variant, aim);
         if f < 1. {
             crate::limbs::transition(&self.from, m, f)
         }
-        if matches!(clip, "look" | "focus" | "stalk" | "nuzzle") {
+        if matches!(clip, "look" | "focus" | "stalk") {
             let pivot = bone(m, 55).transform_point3(Vec3::new(0., 0.46, 0.38));
             let tilt = ((aim[1] - 55.) / 180.).clamp(-0.26, 0.25);
             for (i, k) in [(55, 1.), (56, 0.5)] {
@@ -290,15 +306,23 @@ impl Actor {
             ]
         };
         self.paw = point(foot, tip);
+        self.pads = if self.short {
+            [
+                point(5, Vec3::new(0.081, 0.004, -0.072)),
+                point(10, Vec3::new(-0.077, 0.009, -0.024)),
+                point(20, Vec3::new(0.064, 0.007, 0.385)),
+                point(26, Vec3::new(-0.059, 0.009, 0.394)),
+            ]
+        } else {
+            [
+                point(6, Vec3::new(0.078, 0.005, -0.094)),
+                point(11, Vec3::new(-0.096, 0.008, -0.023)),
+                point(21, Vec3::new(0.059, 0.007, 0.348)),
+                point(27, Vec3::new(-0.065, 0.009, 0.366)),
+            ]
+        };
         self.grip = point(15, Vec3::new(0., 0.491, 0.316));
-        self.muzzle = point(
-            55,
-            if self.short {
-                Vec3::new(0.002, 0.5, 0.558)
-            } else {
-                Vec3::new(0.018, 0.48, 0.494)
-            },
-        );
+        self.muzzle = point(55, crate::limbs::muzzle(self.short));
         let start = x0.max(-dx);
         let end = (x1 + 1).min(576 - dx);
         for y in y0.max(-dy)..=y1.min(431 - dy) {

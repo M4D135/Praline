@@ -1,12 +1,16 @@
 #![allow(unexpected_cfgs)]
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod affect;
 mod art;
 #[cfg(target_os = "macos")]
 mod ax;
 mod bench;
 mod brain;
+mod gesture;
 mod life;
 mod limbs;
+#[cfg(target_os = "macos")]
+mod motion;
 #[cfg(target_os = "macos")]
 #[path = "mac.rs"]
 mod platform;
@@ -47,29 +51,67 @@ fn paths() -> (PathBuf, PathBuf) {
     }
     (dir.join("data"), dir.join(file))
 }
-fn save<T: serde::Serialize>(name: &str, value: &T) {
-    let path = home().join(name);
+fn save<T: serde::Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
+    // Replace complete files only. Keep the last known good generation.
     let temp = path.with_extension("tmp");
-    if let Ok(data) = serde_json::to_vec(value) {
-        if fs::write(&temp, data).is_ok() {
-            if let Err(e) = fs::rename(temp, path) {
-                eprintln!("Enregistrement {e}")
-            }
+    fs::write(&temp, serde_json::to_vec(value)?)?;
+    if path.try_exists()? {
+        let staged = path.with_extension("previous.tmp");
+        if staged.try_exists()? {
+            fs::remove_file(&staged)?;
         }
+        if fs::hard_link(path, &staged).is_err() {
+            fs::copy(path, &staged)?;
+        }
+        fs::rename(staged, path.with_extension("previous.json"))?;
+    }
+    fs::rename(temp, path)
+}
+fn read_cat(path: &Path) -> Result<Option<Cat>, String> {
+    let previous = path.with_extension("previous.json");
+    match fs::read(path) {
+        Ok(v) => match serde_json::from_slice(&v) {
+            Ok(c) => Ok(Some(c)),
+            Err(e) => {
+                let prior = fs::read(previous)
+                    .ok()
+                    .and_then(|v| serde_json::from_slice(&v).ok())
+                    .ok_or_else(|| format!("Sauvegarde illisible, conservée intacte. {e}"))?;
+                let damaged = path.with_extension(format!("illisible-{}.json", now().to_bits()));
+                fs::rename(path, damaged).map_err(|e| e.to_string())?;
+                Ok(Some(prior))
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if !previous.try_exists().map_err(|e| e.to_string())? {
+                return Ok(None);
+            }
+            let bytes = fs::read(previous).map_err(|e| e.to_string())?;
+            serde_json::from_slice(&bytes)
+                .map(Some)
+                .map_err(|e| e.to_string())
+        }
+        Err(e) => Err(format!("Sauvegarde inaccessible. {e}")),
     }
 }
 fn persist(l: &mut Life) {
     l.cat.date = now();
     l.cat.paused = l.pause;
-    save(&format!("{}.json", l.cfg.id), &l.cat);
-    save("preferences.json", &l.cfg)
+    let cat = save(&home().join(format!("{}.json", l.cfg.id)), &l.cat);
+    let prefs = save(&home().join("preferences.json"), &l.cfg);
+    l.save_error = match cat.and(prefs) {
+        Ok(()) => false,
+        Err(e) => {
+            eprintln!("Sauvegarde de Praline en attente. {e}");
+            true
+        }
+    };
 }
 fn load(p: &Profile) -> Result<Cat, String> {
     let file = home().join(format!("{}.json", p.id));
-    let mut c: Cat = match fs::read(&file) {
-        Ok(v) => serde_json::from_slice(&v)
-            .map_err(|e| format!("Sauvegarde {} illisible, conservée intacte. {e}", p.id))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+    let mut c = match read_cat(&file)? {
+        Some(c) => c,
+        None => {
             #[cfg(target_os = "macos")]
             let initial = platform::legacy(&p.id).and_then(|mut old| {
                 if let Some(obj) = old["needs"]["memory"].as_object_mut() {
@@ -87,7 +129,6 @@ fn load(p: &Profile) -> Result<Cat, String> {
                 Cat::default()
             }
         }
-        Err(e) => return Err(format!("Sauvegarde {} inaccessible. {e}", p.id)),
     };
     c.restore(fastrand::u64(..), [p.activity, p.affection, p.play]);
     Ok(c)
@@ -141,19 +182,19 @@ fn bowls(root: &Path, a: &Actor) -> Vec<RgbaImage> {
     ));
     v
 }
+fn fur(img: &RgbaImage, r: Rect, x: f32, y: f32) -> bool {
+    let px = (x - r.x) * 576. / r.w;
+    let py = (y - r.y) * 432. / r.h;
+    r.contains(x, y)
+        && img
+            .get_pixel_checked(px as u32, py as u32)
+            .is_some_and(|p| p[3] > 72)
+}
 fn pose(l: &mut Life, a: &mut Actor, dt: f32, pointer: [f32; 2]) -> (RgbaImage, Rect) {
     let s = l.cfg.size;
     let (clip, t) = l.pose();
+    l.aim = l.aim_now();
     let mut cat = a.frame(clip, t, l.variant, dt, l.aim);
-    if matches!(clip, "eat" | "drink") {
-        if let Some((_, x, _)) = l.food {
-            let target = x - l.dir * l.cfg.size * (a.muzzle[0] + 1.5);
-            let f = (dt * 8.).min(1.) * (t * 6.).min(1.);
-            l.x = l
-                .ground
-                .at(l.x + (target - l.x).clamp(-1.6, 1.6) * f, l.cfg.size);
-        }
-    }
     l.contact(a.paw, a.sweep);
     if l.held {
         l.x = pointer[0] - a.grip[0] * s * l.dir;
@@ -163,12 +204,26 @@ fn pose(l: &mut Life, a: &mut Actor, dt: f32, pointer: [f32; 2]) -> (RgbaImage, 
         imageops::flip_horizontal_in_place(&mut cat)
     }
     let mut out = RgbaImage::new(576, 432);
-    if !l.held && !matches!(clip, "jump" | "fall" | "bound") {
-        for y in 384..404 {
-            for x in 116..460 {
-                let d = ((x as f32 - 288.) / 169.).powi(2) + ((y as f32 - 395.) / 9.).powi(2);
-                if d < 1. {
-                    out.put_pixel(x, y, image::Rgba([29, 25, 24, ((1. - d) * 54.) as u8]))
+    if !l.held && !matches!(l.active.clip, "jump" | "fall" | "bound") {
+        // A soft body shadow plus short contact shadows at the projected pads.
+        let resting = matches!(clip, "loaf" | "sleep" | "curl" | "settle");
+        for y in 381..405 {
+            for x in 48..528 {
+                let u = (x as f32 - 288.) * l.dir / 3.;
+                let v = y as f32 - 395.;
+                let core = (1. - (u / 49.).powi(2) - (v / 9.).powi(2)).max(0.);
+                let mut density = core * core * if resting { 66. } else { 27. };
+                for [pad, h] in a.pads {
+                    let contact = (1. - ((u - pad + 1.) / 11.).powi(2) - (v / 4.5).powi(2)).max(0.);
+                    density += contact * contact * 69. * (1. - h.max(0.) / 6.).max(0.);
+                }
+                let alpha = density.min(116.) as u8;
+                if alpha > 0 {
+                    out.put_pixel(
+                        x,
+                        y,
+                        image::Rgba([alpha / 11, alpha / 12, alpha / 12, alpha]),
+                    );
                 }
             }
         }
@@ -181,13 +236,13 @@ fn pose(l: &mut Life, a: &mut Actor, dt: f32, pointer: [f32; 2]) -> (RgbaImage, 
             } else {
                 1.
             };
-            let left = (288. + 3. * (x - l.x) / s - 72.) as i64;
-            let top = (395. + 3. * (y - l.y) / s - 87.) as i64;
+            let left = (288. + 3. * (x - l.x) / s - 54.).round() as i64;
+            let top = (395. + 3. * (y - l.y) / s - 65.).round() as i64;
             let dish = |face| {
                 imageops::resize(
                     &a.bowl(kind == "water", fill, l.tick, face),
-                    144,
-                    96,
+                    108,
+                    72,
                     FilterType::Triangle,
                 )
             };
@@ -239,7 +294,7 @@ fn preview(root: &Path, library: &Path, cats: &[Profile]) -> Result<(), String> 
             l.food = match clip {
                 "eat" | "drink" => Some((
                     if clip == "eat" { "food" } else { "water" },
-                    l.x + (if p.body == "Roux" { 44. } else { 36. }) * l.cfg.size,
+                    l.x + (if p.body == "Roux" { 48. } else { 44. }) * l.cfg.size,
                     l.y,
                 )),
                 _ => None,
@@ -262,7 +317,7 @@ fn preview(root: &Path, library: &Path, cats: &[Profile]) -> Result<(), String> 
     l.active.clip = "look";
     for _ in 0..7 {
         l.tick += 1.;
-        l.pet("head");
+        l.pet("head", 0., 0);
         l.cat.stimulation = 0.;
     }
     l.cat.choose(
@@ -271,7 +326,16 @@ fn preview(root: &Path, library: &Path, cats: &[Profile]) -> Result<(), String> 
         0.87,
         &[brain::Act::Play, brain::Act::Look, brain::Act::Leave],
     );
-    for i in 0..7 {
+    // Sample data for the offline UI preview only.
+    for i in 0..45 {
+        let b = &mut l.cat.needs.memory;
+        let hit = i % 7 < 5;
+        b.stroke_result(i % 3, i % 5, hit);
+        b.contacts += u64::from(hit);
+        b.attempts += 1;
+    }
+    l.cat.affect.pulse(7, 0.75, "laser");
+    for i in 0..10 {
         ui.tab = i;
         ui.draw(&l, cats, -1)
             .save(format!("work/ax-fix/ui{i}.png"))
@@ -282,6 +346,15 @@ fn preview(root: &Path, library: &Path, cats: &[Profile]) -> Result<(), String> 
 fn run() -> Result<(), String> {
     let (root, library) = paths();
     let cats = art::catalog(&root)?;
+    if std::env::args().any(|a| a == "--reel") {
+        return bench::reel(&root, &library, &cats);
+    }
+    if let Some(dir) = std::env::args().skip_while(|a| a != "--gestures").nth(1) {
+        for p in cats.iter().take(2) {
+            bench::gestures(&root, &library, p, Path::new(&dir))?;
+        }
+        return Ok(());
+    }
     if let Some(dir) = std::env::args().skip_while(|a| a != "--bench").nth(1) {
         for p in cats.iter().take(2) {
             bench::run(&root, &library, p, Path::new(&dir))?;
@@ -318,7 +391,21 @@ fn run() -> Result<(), String> {
     if show_brain {
         ui.tab = 1;
     }
+    if std::env::args().any(|a| a == "--show-wants") {
+        ui.tab = 7;
+        show_brain = true;
+    }
     let mut menu = None;
+    let mut drag = None::<[f32; 2]>;
+    let observe = std::env::args().skip_while(|a| a != "--observe").nth(1);
+    let mut report = observe
+        .as_ref()
+        .map(fs::File::create)
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let mut prior = None;
+    #[cfg(target_os = "macos")]
+    let mut sensor = motion::Motion::default();
     let mut next_scan = 0.;
     let mut suspended = false;
     let mut next_ui = 0.;
@@ -326,9 +413,9 @@ fn run() -> Result<(), String> {
     let start = Instant::now();
     let mut previous = 0.;
     let mut old = 0;
-    let mut hit = false;
+    let mut displayed = None::<(Rect, RgbaImage)>;
     let mut pet = false;
-    let mut last_count = 0;
+    let mut last_count = (0, 0, 0);
     let mut toy_cache = std::collections::BTreeMap::new();
     #[cfg(target_os = "macos")]
     if l.cfg.inside && !ax::trusted() && std::env::args().any(|arg| arg == "--request-ax") {
@@ -347,15 +434,24 @@ fn run() -> Result<(), String> {
             #[cfg(target_os = "macos")]
             if t >= next_scan && platform::session_hidden() {
                 if !suspended {
-                    persist(&mut l);
+                    host.silence();
+                    l.sound = None;
+                    if report.is_none() {
+                        persist(&mut l);
+                    }
                     for i in 0..3 {
                         host.hide(i);
                     }
                     menu = None;
+                    drag = None;
                     pet = false;
-                    hit = false;
+                    displayed = None;
                     if l.held {
-                        l.drop()
+                        l.put_down()
+                    }
+                    #[cfg(target_os = "macos")]
+                    {
+                        sensor = motion::Motion::default();
                     }
                     suspended = true;
                 }
@@ -366,70 +462,100 @@ fn run() -> Result<(), String> {
                 suspended = false;
             }
             if t >= next_scan {
-                let edges = host.scan(l.cfg.size, l.cfg.windows, l.cfg.inside, l.cfg.desktop);
+                let edges = host.scan(
+                    l.cfg.size,
+                    l.cfg.windows,
+                    l.cfg.inside,
+                    l.cfg.desktop,
+                    #[cfg(target_os = "macos")]
+                    l.active.edge,
+                );
                 l.scan(host.area, edges);
                 next_scan = t + 0.53;
             }
             if toggle {
-                if menu.is_some() {
-                    menu = None;
+                drag = None;
+                if menu.take().is_some() {
                     host.hide(2)
                 } else {
                     let ar = host.area;
-                    let ratio = (ar.h / ui::H).min(ar.w / ui::W).min(1.);
-                    let w = ui::W * ratio;
-                    let h = ui::H * ratio;
-                    let left = (x - w / 2.).clamp(ar.x, (ar.right() - w).max(ar.x));
-                    let top = if y < ar.y + ar.h / 2. {
-                        ar.y + 9.
-                    } else {
-                        ar.bottom() - h - 9.
-                    };
-                    menu = Some(Rect::new(
-                        left,
-                        top.clamp(ar.y, (ar.bottom() - h).max(ar.y)),
-                        w,
-                        h,
-                    ));
+                    let origin = l.cfg.panel.unwrap_or([
+                        x - ui::W * 0.5,
+                        if y < ar.y + ar.h * 0.5 {
+                            ar.y + 9.
+                        } else {
+                            ar.bottom() - ui::H - 9.
+                        },
+                    ]);
+                    menu = Some(ui::panel(ar, origin));
                     next_ui = 0.;
                 }
             }
+            if buttons & 1 == 0 {
+                drag = None;
+            }
             let mut consumed = toggle;
-            if let Some(r) = menu {
-                if down != 0 && !toggle {
-                    consumed = true;
-                    if !r.contains(x, y) {
-                        menu = None;
-                        host.hide(2);
-                    } else if let Some(cmd) =
-                        ui.hit((x - r.x) * ui::W / r.w, (y - r.y) * ui::H / r.h)
-                    {
+            if let Some(mut r) = menu {
+                let previous_panel = r;
+                r = ui::panel(host.area, [r.x, r.y]);
+                if let Some([dx, dy]) = drag {
+                    r = ui::panel(host.area, [x - dx, y - dy]);
+                    l.cfg.panel = Some([r.x, r.y]);
+                }
+                menu = Some(r);
+                consumed |= drag.is_some() || r.contains(x, y);
+                if down & 1 != 0 && !toggle && r.contains(x, y) {
+                    let px = (x - r.x) * ui::W / r.w;
+                    let py = (y - r.y) * ui::H / r.h;
+                    if py < 53. && px < 318. {
+                        drag = Some([x - r.x, y - r.y]);
+                    } else if let Some(cmd) = ui.hit(px, py) {
                         match cmd {
                             Cmd::Tab(i) => {
                                 ui.tab = i;
                                 ui.preference = None;
+                                ui.emotion = None;
                                 ui.history(0)
                             }
                             Cmd::History(i) => ui.history(i),
                             Cmd::Preference(i) => ui.preference = Some(i),
+                            Cmd::Emotion(i) => {
+                                ui.emotion = if ui.emotion == Some(i) { None } else { Some(i) }
+                            }
                             Cmd::Page(n) => ui.flip(n),
-                            Cmd::Pause => l.pause = !l.pause,
+                            Cmd::Pause => {
+                                l.pause = !l.pause;
+                                if l.pause {
+                                    host.silence();
+                                    l.sound = None;
+                                }
+                            }
                             Cmd::Quit => {
-                                persist(&mut l);
+                                if report.is_none() {
+                                    persist(&mut l);
+                                    if l.save_error {
+                                        return Ok(false);
+                                    }
+                                }
                                 return Ok(true);
                             }
                             Cmd::Close => {
                                 menu = None;
                                 host.hide(2)
                             }
+                            Cmd::Call => l.call_from_panel(r),
                             Cmd::Recall => {
                                 l.recall();
-                                menu = None;
-                                host.hide(2)
                             }
                             Cmd::Select(i) => {
                                 let new = Actor::load(&root, &library, &cats[i])?;
-                                persist(&mut l);
+                                host.silence();
+                                if report.is_none() {
+                                    persist(&mut l);
+                                    if l.save_error {
+                                        return Ok(false);
+                                    }
+                                }
                                 index = i;
                                 a = new;
                                 let mut cfg = l.cfg.clone();
@@ -442,8 +568,6 @@ fn run() -> Result<(), String> {
                             }
                             Cmd::Feed(c) => {
                                 l.offer(c, cats[index].body == "Roux");
-                                menu = None;
-                                host.hide(2)
                             }
                             #[cfg(target_os = "macos")]
                             Cmd::Grant => {
@@ -466,7 +590,22 @@ fn run() -> Result<(), String> {
                                         platform::prompt()
                                     }
                                 }
-                                _ => l.cfg.sound ^= true,
+                                #[cfg(target_os = "macos")]
+                                4 => {
+                                    l.cfg.motion ^= true;
+                                    if l.cfg.motion {
+                                        motion::request();
+                                    } else {
+                                        l.motion_ready = false;
+                                    }
+                                }
+                                3 => {
+                                    l.toggle_sound();
+                                    if !l.cfg.sound {
+                                        host.silence();
+                                    }
+                                }
+                                _ => (),
                             },
                         }
                         next_ui = 0.;
@@ -477,8 +616,13 @@ fn run() -> Result<(), String> {
                 if menu.is_some() && t >= next_ui {
                     host.paint(2, r, ui.draw(&l, &cats, host.count), true);
                     next_ui = t + 0.16;
+                } else if menu.is_some() && previous_panel != r {
+                    host.paint(2, r, ui.image(), true);
                 }
             }
+            let hit = displayed
+                .as_ref()
+                .is_some_and(|(r, img)| fur(img, *r, x, y));
             if !consumed && hit && down & 2 != 0 {
                 l.lift();
                 pet = false
@@ -492,59 +636,64 @@ fn run() -> Result<(), String> {
             if buttons & 1 == 0 {
                 pet = false
             }
-            if pet && hit {
-                let u = (x - l.x) * l.dir / l.cfg.size;
-                let v = (l.y - y) / l.cfg.size;
-                l.pet(if u > 18. {
-                    "head"
-                } else if u < -39. {
-                    "tail"
-                } else if v < 33. {
-                    "belly"
-                } else {
-                    "back"
-                });
-            }
+            l.over_cat = hit;
+            l.touch(pet.then_some([x, y]), hit, a.muzzle);
+            #[cfg(target_os = "macos")]
+            sensor.poll(&mut l, t);
             if !l.pause {
-                if pet {
-                    l.aim = [(x - l.x) * l.dir / l.cfg.size, (l.y - y) / l.cfg.size];
-                }
-                let point = if menu.is_none() && !l.held && !pet {
+                let point = if !consumed && !l.held && !pet {
                     l.pointer([x, y], buttons != 0, dt)
+                } else if consumed && l.cfg.toy == 2 {
+                    l.pointer([x, y], false, dt)
                 } else {
                     [x, y]
                 };
                 l.update(dt);
+                if let Some(log) = &mut report {
+                    use std::io::Write;
+                    let info = (
+                        l.active.clip,
+                        l.variant,
+                        host.count,
+                        l.ground.y.round() as i32,
+                        menu.map(|r| (r.x as i32, r.y as i32)),
+                        pet,
+                    );
+                    if prior != Some(info) {
+                        #[cfg(target_os = "macos")]
+                        let on_ax = host.on_ax(l.ground);
+                        #[cfg(windows)]
+                        let on_ax = false;
+                        let _=writeln!(log,"{t:.2} {} v{} AX={} support={on_ax} hauteur={:.1} accessibles={} panneau={:?} contact={pet}",info.0,info.1,info.2,l.floor.y-l.ground.y,l.reachable,info.4);
+                        prior = Some(info);
+                    }
+                }
                 if let Some(name) = l.sound.take().filter(|_| l.cfg.sound) {
                     host.sound(&root.join(format!("Sons/{name}.wav")))
                 }
                 let (img, r) = pose(&mut l, &mut a, dt, [x, y]);
-                let px = (x - r.x) * 576. / r.w;
-                let py = (y - r.y) * 432. / r.h;
-                hit = r.contains(x, y)
-                    && img
-                        .get_pixel_checked(px as u32, py as u32)
-                        .is_some_and(|p| p[3] > 36);
+                let hit = fur(&img, r, x, y);
                 host.paint(0, r, &img, hit || l.held || pet);
+                displayed = Some((r, img));
                 let s = l.cfg.size;
                 if let Some((kind, bx, by)) = l.food {
                     if kind == "mint" || (l.x - bx).abs() >= 69. * s {
                         let (mut img, w, h) = if kind == "mint" {
                             (ui.bowls[2].clone(), 46., 46.)
                         } else {
-                            (ui.bowls[(kind == "water") as usize].clone(), 48., 32.)
+                            (ui.bowls[(kind == "water") as usize].clone(), 36., 24.)
                         };
                         premultiply(&mut img);
                         host.paint(
                             1,
-                            Rect::new(bx - w * s / 2., by - (h - 3.) * s, w * s, h * s),
+                            Rect::new(bx - w * s / 2., by - (h - 7. / 3.) * s, w * s, h * s),
                             &img,
                             false,
                         )
                     } else {
                         host.hide(1)
                     }
-                } else if l.cfg.toy != 0 && menu.is_none() {
+                } else if l.cfg.toy != 0 && (!consumed || l.cfg.toy == 2) {
                     let i = l.cfg.toy;
                     let frame = if i == 1 { 0 } else { (t * 22.) as usize % 48 };
                     let img = toy_cache.entry((i, frame)).or_insert_with(|| {
@@ -581,17 +730,31 @@ fn run() -> Result<(), String> {
                     host.hide(1)
                 }
             }
-            if next_save <= t || last_count != l.cat.needs.memory.count {
-                persist(&mut l);
-                last_count = l.cat.needs.memory.count;
-                next_save = t + 16.;
+            let b = &l.cat.needs.memory;
+            let stamp = (
+                b.count,
+                b.steps,
+                b.techniques
+                    .iter()
+                    .flatten()
+                    .map(|t| t.attempts)
+                    .sum::<u64>(),
+            );
+            if next_save <= t || last_count != stamp {
+                if report.is_none() {
+                    persist(&mut l);
+                }
+                last_count = stamp;
+                next_save = t + if l.save_error { 3. } else { 16. };
             }
             Ok(false)
         })?;
         if done {
             break;
         }
-        let period = if suspended {
+        let period = if drag.is_some() {
+            1. / 60.
+        } else if suspended {
             0.6
         } else if l.pause {
             0.045

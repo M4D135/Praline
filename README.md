@@ -1,28 +1,38 @@
 # Praline
 
-Praline est un chat de bureau autonome pour Mac Apple Silicon. Le bouton en forme de patte dans la barre des menus ouvre un panneau de 484 × 602 points. Les quatre onglets utilisent le matériau Liquid Glass sur macOS 26 et versions ultérieures, avec un fond flouté sur les versions antérieures compatibles. Le portage Windows x64 se pilote depuis la zone de notification.
+Praline est un chat de bureau autonome pour Mac Apple Silicon. Le bouton en forme de patte dans la barre des menus ouvre un panneau de 484 × 602 points. Le panneau reste ouvert quand tu reviens dans une autre app. Fais-le glisser par son en-tête pour mémoriser sa position. Les cinq onglets utilisent le matériau Liquid Glass sur macOS 26 et versions ultérieures, avec un fond flouté sur les versions antérieures compatibles. Le portage Windows x64 se pilote depuis la zone de notification.
 
 <img src="Portraits/Roux.png" width="270" alt="Gouttière roux"> <img src="Portraits/Maine.png" width="270" alt="Maine Coon">
 
 ## Prise en main
 
-- **Mon chat** indique la satiété, l’hydratation, l’énergie et la confiance. Clique sur le portrait pour choisir un profil. Les gamelles se vident pendant le repas et la boisson. La cataire déclenche une réaction joueuse ou calme, puis reste indisponible pendant 90 secondes.
-- **Caresser** se fait au clic gauche. La réaction dépend de la zone touchée, de la patience et des expériences passées. Un geste répété peut l’agacer, surtout pendant la sieste.
+- **Mon chat** indique la satiété, l’hydratation, l’énergie et le lien durable avec toi. Clique sur le portrait pour choisir un profil. Les gamelles se vident pendant le repas et la boisson. La cataire déclenche une réaction joueuse ou calme, puis reste indisponible pendant 90 secondes.
+- **Envies** montre huit motivations qui évoluent au fil de la journée. La faim, la soif, la fatigue, le besoin de contact, le jeu, la promenade, l’exploration et le marquage influencent ses décisions.
+- **Caresser** se fait au clic gauche. Le chat tient compte de la zone, de la vitesse, de sa patience et du contact récent. Il peut présenter sa joue, relever le menton ou s’éloigner. La main immobile ne déclenche pas une suite de caresses. Le clic droit reste réservé au portage.
 - **Porter** se fait en maintenant le clic droit. Sur Mac, Option et clic gauche fonctionnent aussi. Le personnage est ancré à la nuque. Relâche au-dessus d’une surface pour le reposer.
-- **Appeler** se fait avec deux allers-retours horizontaux du pointeur près du chat. Il peut aussi s’intéresser spontanément au pointeur. Le laser, la plume et la pelote sont facultatifs. Fais glisser la pelote et relâche-la en mouvement pour la lancer.
+- **Appeler** fait venir le chat à côté du panneau sur son appui actuel. Pour attirer son attention ailleurs, fais deux allers-retours horizontaux du pointeur sans cliquer, même à distance. En plein saut, il attend la réception. Il peut aussi s’intéresser spontanément au pointeur. Le laser, la plume et la pelote sont facultatifs. Fais glisser la pelote et relâche-la en mouvement pour la lancer.
+- **Son actif / Son coupé** est accessible dans tous les onglets. Ce bouton interrompt le son en cours et mémorise le choix pour tous les profils. Le volume du système reste inchangé.
 - **Réglages** permet de choisir les trois tailles, les sons et les appuis. Les facteurs de taille sont 1, 1,6 et 2,25. Le bouton Pause suspend le personnage.
+
+## Émotions
+
+Dans **Mon chat**, clique sur la petite roue à droite du portrait. La roue de Plutchik reprend les couleurs et les huit pétales d’Origines. Sélectionne un pétale ou sa ligne pour voir l’origine de l’émotion, son effet et l’activité moyenne du groupe de 128 neurones qui reçoit directement ce signal. Clique à nouveau pour revenir au suivi de l’émotion dominante. Chaque groupe reçoit aussi les autres données de la décision. Les intensités sont des variables du jeu.
+
+La confiance du moment peut dépasser le niveau du lien durable pendant une caresse agréable. La joie favorise le jeu, la surprise attire le regard et la peur peut faire refuser un contact. Les émotions s’apaisent chacune à leur rythme. Un lâcher de haut ou la perte d’un appui stable peuvent rendre le chat méfiant. La distance réellement parcourue avant la réception, la taille et le tempérament comptent. Un appui intermédiaire peut le rattraper. Un saut volontaire ou le verrouillage de l’écran ne déclenchent pas cette réaction. **Caractère → Voir l’évolution** permet de consulter séparément les expériences de lâcher et de perte d’appui.
 
 ## Apprentissage individuel
 
-**Cerveau** montre l’activité enregistrée à chaque décision. Les huit signaux affichés et les six traits de caractère alimentent 1 024 neurones récurrents. La grille de 32 × 32 indique les activations positives en vert et négatives en ambre. Les scores combinent les sorties du réseau, les besoins, les préférences et la répétition récente. Ce sont des valeurs relatives. Le jeu écarte les actions physiquement impossibles avant de choisir parmi 14 actions.
+**Cerveau** montre l’activité enregistrée à chaque décision. Les huit signaux affichés, les cinq motivations sociales et motrices, les huit émotions et les six traits de caractère alimentent 1 024 neurones récurrents. La grille de 32 × 32 indique les activations positives en vert et négatives en ambre. Les scores combinent les sorties du réseau, les besoins, les préférences et la répétition récente. Ce sont des valeurs relatives. Le jeu écarte les actions physiquement impossibles avant de choisir parmi 14 actions.
 
 Une conséquence observée dans le jeu ajuste les poids d’entrée, les connexions récurrentes, la représentation de la situation et la sortie retenue. La mémoire conserve jusqu’à 96 expériences pour en rejouer au plus six lors d’un repos. Ces répétitions comptent comme des mises à jour supplémentaires. Les règles de récompense sont propres au jeu.
 
 **Cerveau → Courbe d’apprentissage** montre l’erreur absolue entre la conséquence prévue et celle du jeu. L’ambre indique l’erreur ponctuelle, le vert la moyenne glissante sur huit observations. Une faible erreur signifie que le résultat était prévisible. L’historique garde les 1 024 dernières observations, par pages de 96. La migration conserve les compteurs antérieurs sans inventer d’anciennes mesures.
 
+**Cerveau → Gestes de chasse** affiche les contacts et les essais pour cinq mouvements, au sol, à mi-hauteur et en hauteur. À chaque geste terminé, le chat ajuste la préférence pour cette trajectoire en fonction de l’activité des 1 024 neurones, regroupés en 31 ensembles. Une approche interrompue ne compte pas comme un échec. Un rebond peut ajouter un deuxième essai à une même séquence de jeu. Le chat évite de répéter les deux derniers gestes à la même hauteur.
+
 **Caractère → Voir l’évolution** détaille les préférences par situation. Les valeurs vont de −100 à +100 points. Sélectionne par exemple la tête, le ventre, la pelote ou les rebords pour voir la variation depuis la première observation de la série. La courbe représente au maximum les 96 derniers résultats disponibles pour ce choix.
 
-Chaque profil a son propre fichier local dans `~/Library/Application Support/Praline` ou `%LOCALAPPDATA%\Praline`. Les traits initiaux ont une part individuelle, même pour une morphologie donnée. L’app ne nécessite ni serveur ni réseau à l’exécution. La baisse de satiété et d’hydratation hors de l’app est limitée à huit heures. Le chat ne meurt pas.
+Chaque profil a son propre fichier local dans `~/Library/Application Support/Praline` ou `%LOCALAPPDATA%\Praline`. Les préférences et les poids appris persistent au-delà de la fenêtre des graphiques. Chaque enregistrement remplace le fichier complet et conserve la génération précédente dans un fichier `*.previous.json`. Si le profil est illisible, Praline garde le fichier endommagé et reprend la dernière copie valide disponible. Les traits initiaux ont une part individuelle, même pour une morphologie donnée. L’app ne nécessite ni serveur ni réseau à l’exécution. La baisse de satiété et d’hydratation hors de l’app est limitée à huit heures. Le chat ne meurt pas.
 
 ## Surfaces et confidentialité
 
@@ -31,6 +41,8 @@ Le bord inférieur de la zone utile sert de sol. Le chat peut prendre appui sur 
 Au premier lancement sur Mac, les fenêtres, les icônes du Bureau et les sons sont activés. La lecture des positions des icônes peut provoquer une demande d’automatisation du Finder. Aucun fichier n’est déplacé. La fonction **Éléments dans les apps** est facultative. Elle requiert l’accès macOS dans **Réglages Système → Confidentialité et sécurité → Accessibilité → Praline** et l’activation des rebords de fenêtres.
 
 L’observateur consulte le rôle, la géométrie et les relations entre éléments de la fenêtre active. Il ne demande ni leur texte, ni leur titre, ni leur URL. Les déplacements du pointeur ne sont pas archivés. Les caches de géométrie restent en mémoire. Réglages indique l’état de l’autorisation, les appuis détectés et ceux à portée. Certaines applications exposent peu d’éléments utilisables. Quand l’écran de connexion du Mac est au premier plan, le rendu et la simulation se suspendent.
+
+**Réglages → Mouvements à proximité** est désactivé par défaut sur Mac. Son activation demande l’autorisation d’enregistrer l’écran. Praline utilise ScreenCaptureKit pour comparer localement des différences de luminosité près du chat, toutes les 160 ms au plus. La zone de 384 × 224 points est réduite à 192 × 112 pixels. Le filtre exclut les fenêtres de Praline et le pointeur. Le texte n’est pas reconnu, les images ne sont ni enregistrées sur disque ni transmises. L’analyse se suspend en pause, pendant le portage, quand un jouet est actif et sur l’écran de connexion. Un clignotement local peut attirer le chat, alors qu’un défilement général est ignoré.
 
 ## Installation des fichiers séparés
 
@@ -50,7 +62,7 @@ Ferro/data/cats.json
 Ferro/data/…
 ```
 
-Le client Windows utilise Direct3D 11, les polices Segoe UI et les API système de Windows. Il partage la simulation, le catalogue, les soins, les jouets, les animations, les préférences et les graphiques. Sous Windows, seuls le sol et les rebords des fenêtres sont pris en charge. Le panneau possède son propre fond. La version a été compilée depuis macOS et doit encore être essayée sur Windows.
+Le client Windows utilise Direct3D 11, les polices Segoe UI et les API système de Windows. Il partage la simulation, le catalogue, les soins, les jouets, les animations, les préférences et les graphiques. Sous Windows, seuls le sol et les rebords des fenêtres sont pris en charge. Le panneau possède son propre fond. La version Windows actuelle reste à recompiler et à essayer sur Windows.
 
 ## Compilation et vérification
 
@@ -78,6 +90,19 @@ Pour Windows, installer la cible Rust `x86_64-pc-windows-gnu` et indiquer la rac
 
 Le premier contrôle mesure 61 phases de 15 actions sur chaque maillage et des transitions à un pas de 1/60 s. Il enregistre des planches de poses et mesure les déplacements de la patte projetée en points avant mise à l’échelle. Le temps par image concerne le rendu hors écran. Le second contrôle produit neuf rendus par profil, vérifie que le personnage est visible et génère des exemples de l’interface avec des données de démonstration. Ces commandes ne modifient pas les sauvegardes.
 
+### Comportement et apprentissage
+
+Avec les données de studio dans `.build/data`, les commandes suivantes exécutent les contrôles longs sur des profils de test et n’écrivent rien dans les profils personnels.
+
+```sh
+export CARGO_TARGET_DIR="$PWD/.build/target"
+cargo test --locked --release -p praline behavior:: -- --ignored --nocapture --test-threads=1
+.build/target/release/praline --studio --gestures work/gestes/controle
+.build/target/release/praline --studio --reel > .build/praline.rgba
+```
+
+Le test des journées alterne dix minutes actives par jour et une absence simulée sur cinq jours, avec trois tailles, trois cadences, des soins et des surfaces qui disparaissent. Les tests de mémoire comparent des récompenses contrôlées et vérifient la conservation des poids après rechargement. Le test du pointeur sur Mac passe par FERRO et le calcul des contacts. Les planches de gestes superposent la cible au rendu. Le film est un scénario de démonstration en RGBA brut, 576 × 432 à 60 images par seconde.
+
 ## Modèles et animation
 
 Le code applicatif et la bibliothèque dynamique sont en Rust. FERRO pilote les passes GPU, le suivi amorti et le balayage entre la patte et le jouet. Le code des shaders utilise Metal sur Mac et sa traduction HLSL sous Windows. Les règles de comportement, les appuis du bureau et les commandes natives sont gérés par Praline.
@@ -88,7 +113,7 @@ Le paquet de données est indépendant de la compilation courante. Sur Mac, `too
 
 Le catalogue s’appuie sur les nomenclatures [FIFé](https://fifeweb.org/cats/breeds/), [TICA](https://tica.org/browse-all-breeds/) et [CFA](https://cfa.org/breeds/). Il comprend des variantes qui ne constituent pas des races distinctes. Les morphologies sont approximatives, en particulier les profils nus, les museaux plats, les oreilles repliées et les queues très courtes. Le profil polydactyle ne simule pas de doigts supplémentaires. Un tempérament pilote le rythme, l’intérêt pour le jeu et la sensibilité aux caresses. Ces réglages interprètent des tendances et laissent de la place aux réactions individuelles. Voir le [cours de l’université d’Helsinki](https://courses.mooc.fi/org/uh-veterinary-biosciences/courses/me-and-my-cat/chapter-3/feline-personality) et le [portrait du Maine Coon par la CFA](https://cfa.org/breed/maine-coon-cat/).
 
-Praline peut flairer un appui et y frotter sa joue. Il mémorise jusqu’à sept rebords récents et réévalue leur nouveauté toutes les quarante secondes de simulation. Ces durées sont des choix d’animation. Le comportement s’inspire du [marquage facial décrit par VCA](https://vcahospitals.com/resources/behavior-cat/why-do-cats-rub-their-faces-on-you-and-objects) et des [interactions sociales décrites par le manuel vétérinaire Merck](https://www.merckvetmanual.com/behavior/behavior-of-cats/social-behavior-of-cats).
+Praline peut flairer un appui et y frotter sa joue. Il mémorise jusqu’à sept rebords récents et retire progressivement les plus anciens après dix-sept secondes sans nouvelle réception. Ces durées sont des choix d’animation. Le comportement s’inspire du [marquage facial décrit par VCA](https://vcahospitals.com/resources/behavior-cat/why-do-cats-rub-their-faces-on-you-and-objects) et des [interactions sociales décrites par le manuel vétérinaire Merck](https://www.merckvetmanual.com/behavior/behavior-of-cats/social-behavior-of-cats).
 
 ## Crédits et références
 

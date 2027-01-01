@@ -220,6 +220,11 @@ impl Host {
             ShowWindow(self.panels[i], SW_HIDE);
         }
     }
+    pub fn silence(&mut self) {
+        unsafe {
+            PlaySoundW(std::ptr::null(), null_mut(), 0);
+        }
+    }
     pub fn sound(&mut self, p: &Path) {
         unsafe {
             let s: Vec<u16> = p.to_string_lossy().encode_utf16().chain([0]).collect();

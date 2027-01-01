@@ -25,10 +25,18 @@ vertex Out skinMesh(uint i [[vertex_id]], const device Vertex* mesh [[buffer(0)]
         bind.x *= 1.-waist*.09;
     }
     float4 body = style[2];
+    float time = body.y;
+    float inhale = sin(2.07*time+.41*sin(.53*time));
+    float ribs = smoothstep(.125,.263,bind.y)*smoothstep(-.075,.114,bind.z)*(1.-smoothstep(.21,.368,bind.z));
+    bind.x *= 1.+.037*ribs*inhale;
+    bind.y += .0038*ribs*inhale;
     int coat = int(style[0].w);
     float face = mask * smoothstep(.405,.50,bind.y);
 
     float ear = (cam.z<0 ? smoothstep(.593,.68,bind.y) : smoothstep(.562,.648,bind.y))*mask;
+    float listen = smoothstep(.989,1.,sin(time*1.17+.84*sin(time*.73)+sign(bind.x)*1.63));
+    bind.z -= ear*.017*listen*(1.-expression.x);
+    bind.x += ear*sign(bind.x)*.009*listen;
     bind.z -= ear*expression.x*.052;
     bind.y -= ear*expression.x*.046;
     bind.x += ear*sign(bind.x)*expression.x*.028;
@@ -56,6 +64,9 @@ vertex Out skinMesh(uint i [[vertex_id]], const device Vertex* mesh [[buffer(0)]
         uint h = i*747796405u+2891336453u;
         h = ((h>>((h>>28u)+4u))^h)*277803737u;
         float3 random = float3(h&255u,(h>>8)&255u,(h>>16)&255u)/255.;
+        // A common direction for each small lock, short guard hairs at the edges.
+        float lock = sin(111.*bind.y+52.*bind.z+7.*sin(25.*bind.x)+4.*sin(38.*bind.z));
+        groom = normalize(groom + float3(.047*lock,.08*lock,.025*lock));
         float3 n = float3(v.n);
         float wave = sin(81.*bind.z+57.*bind.y+9.*sin(bind.y*18.));
         float3 flow = normalize(groom+(random-.5)*.24+float3(.15*wave,.09*wave,0.));
@@ -68,7 +79,7 @@ vertex Out skinMesh(uint i [[vertex_id]], const device Vertex* mesh [[buffer(0)]
     if(coat==9) len *= .8+.35*wave;
         if(coat==10) len *= .015;
         if(coat==15) len *= .32;
-        fibre = (random.z-.5)*.13 + .025*wave;
+        fibre = (random.z-.5)*.095 + .014*wave + .013*lock;
         if(endpoint==2) {
             bind += flow*len;
             fibre += .07;
@@ -169,19 +180,25 @@ fragment float4 fur(Out v [[stage_in]], texture2d<float> tex [[texture(0)]], con
     if(v.fibre>8.5) return float4(.94,.50,.485,1.);
     if (v.fibre>6.5) return float4(.89,.84,.69,1.);
     if (v.fibre>4.) return float4(.82,.77,.64,1.);
-    float3 base = tex.sample(samp,v.uv,level(1.1)).rgb;
+    float3 base = tex.sample(samp,v.uv,level(1.65)).rgb;
     float3 n = normalize(v.n);
     float3 sun = normalize(float3(-0.55,0.84,0.63));
-    float light = 0.745 + v.fibre + 0.24*max(dot(n,sun),0.0) + 0.08*n.y;
+    float key = saturate((dot(n,sun)+.32)/1.32);
+    float ambient = .635 + .113*n.y;
+    float light = ambient + .347*key + v.fibre;
+    float lower = 1.-smoothstep(.012,.065,v.rest.y);
+    light *= 1.-.17*lower;
+    float throat = exp(-dot((v.rest-float3(0,.388,.396))*float3(9.,19.,14.),(v.rest-float3(0,.388,.396))*float3(9.,19.,14.)));
+    light *= 1.-.18*throat;
     float luma = dot(base, float3(0.42,0.48,0.10));
-    float3 ginger = mix(float3(0.58,0.275,0.108),float3(0.91,0.555,0.26),smoothstep(0.02,0.47,luma));
-    ginger = mix(ginger,float3(1.0,0.745,0.40),smoothstep(0.4,0.79,luma));
+    float3 ginger = mix(float3(0.48,0.222,0.094),float3(0.883,0.529,0.255),smoothstep(0.02,0.47,luma));
+    ginger = mix(ginger,float3(1.0,0.783,0.483),smoothstep(0.4,0.79,luma));
     float bib = smoothstep(0.58,0.83,luma) * (1.-smoothstep(0.07,0.185,base.r-base.b));
     ginger = mix(ginger,float3(1.,0.96,0.85),bib);
     float keep = max(1.0-smoothstep(0.038,0.153,luma),smoothstep(0.02,0.1,base.g-base.r));
     ginger = mix(ginger,base,keep*smoothstep(.44,.49,v.rest.y)*smoothstep(.425,.48,v.rest.z));
     float edge = pow(1.0-saturate(dot(n,v.eye)),3.0)*saturate(n.y+0.52);
-    float3 color = mix(base * float3(1.08,1.035,0.98),ginger,v.shorthair) * light + edge * float3(0.37,0.29,0.17);
+    float3 color = mix(base * float3(1.08,1.035,0.98),ginger,v.shorthair) * light + edge * float3(0.235,0.181,0.112);
     float strand = dot(normalize(v.flow), normalize(v.eye+sun));
     float sheen = pow(saturate(1.-strand*strand),12.)*saturate(dot(n,sun)+.12);
     color += float3(1.,.86,.68)*sheen*.082;
@@ -228,6 +245,13 @@ fragment float4 fur(Out v [[stage_in]], texture2d<float> tex [[texture(0)]], con
         float features = face*smoothstep(.50,.70,luma)*.18;
         color = mix(dyed, color, features);
     }
+    // Cool diffuse skylight opposite a warm, backlit edge. Compress the
+    // brightest coat highlights to keep individual white hairs visible.
+    float back = max(0.,dot(n,normalize(float3(.65,.29,-.65))));
+    color += float3(.04,.062,.093)*(1.-key)*(.55+.45*n.y);
+    color += float3(.19,.132,.066)*back*edge + sheen*float3(.025,.037,.046);
+    float3 shoulder = max(color-float3(.84,.84,.84),float3(0.,0.,0.));
+    color -= shoulder*shoulder/(shoulder+.15);
     float x = v.shorthair > .5 ? p.x-.002 : p.x-.018;
     float z = v.shorthair > .5 ? p.z-.524 : p.z-.458;
     float2 bridge = float2(x,p.y-(v.shorthair>.5?.518:.493));
@@ -253,9 +277,12 @@ fragment float4 fur(Out v [[stage_in]], texture2d<float> tex [[texture(0)]], con
         float2 iris = float2(eye.x,eye.y+shut*.004);
         float3 amber = mix(float3(.29,.23,.096),float3(.88,.79,.34),saturate(.58-iris.y*70.));
         if (pattern>0) amber = style[1].rgb*saturate(.74-iris.y*48.);
-        float pupil = length(iris*float2(175.-65.*expression.w,83.));
+        float spokes=sin(36.*atan2(iris.y,iris.x)+2.4*sin(750.*length(iris)));
+        amber *= (1.0+.064*spokes)*(1.-.34*smoothstep(.007,.015,length(iris)));
+        float pupil = length(iris*float2(212.-116.*expression.w,92.));
         amber = mix(float3(.055,.041,.024),amber,smoothstep(.73,.97,pupil));
         amber += .87*(1.-smoothstep(.001,.0035,length(iris-float2(-sign(x)*.004,.003))));
+        amber += float3(.15,.21,.23)*(1.-smoothstep(.0012,.0038,length(iris-float2(sign(x)*.005,-.003))));
         float lid = length(iris*float2(68.,96./max(.09,1.-shut)));
         float3 coat = mix(float3(.59,.47,.33),float3(.91,.57,.29),v.shorthair)*light;
         if(pattern>0) coat=color;

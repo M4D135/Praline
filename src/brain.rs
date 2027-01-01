@@ -69,9 +69,9 @@ fn source(i: usize, k: usize) -> usize {
     ][k])
         % H
 }
-pub const CUES: [&str; 15] = [
+pub const CUES: [&str; 18] = [
     "head", "back", "belly", "tail", "pointer", "laser", "yarn", "feather", "food", "water",
-    "mint", "edge", "floor", "rest", "lift",
+    "mint", "edge", "floor", "rest", "lift", "motion", "fall", "lost",
 ];
 const N: usize = 14;
 const A: usize = ACTIONS.len();
@@ -89,14 +89,30 @@ pub struct Record {
 pub struct Experience {
     pub input: [f32; N],
     previous: Vec<f32>,
+    // Store the motivation at decision time for replay. Old samples are neutral.
+    #[serde(default)]
+    motives: [f32; 5],
+    #[serde(default)]
+    emotions: [f32; 8],
     action: usize,
     reward: f32,
     #[serde(default = "unlabelled")]
     cue: usize,
 }
+// A compact second readout of the recurrent network. Learn which of the
+// five paw paths works in this context, separately for each target height.
+// Only completed strokes update these weights, never a cancelled approach.
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct Technique {
+    pub attempts: u64,
+    pub contacts: u64,
+    weights: [f32; 32],
+}
+
 #[derive(Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Brain {
+    pub techniques: [[Technique; 5]; 3],
     pub decisions: u64,
     pub traits: [f32; 6],
     pub embeddings: Vec<Vec<f32>>,
@@ -130,9 +146,55 @@ pub struct Brain {
     #[serde(skip)]
     pub pending: Option<(String, Experience)>,
 }
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Drives {
+    pub company: f32,
+    pub play: f32,
+    pub wander: f32,
+    pub explore: f32,
+    pub mark: f32,
+}
+impl Default for Drives {
+    fn default() -> Self {
+        Self {
+            company: 0.31,
+            play: 0.5,
+            wander: 0.43,
+            explore: 0.64,
+            mark: 0.36,
+        }
+    }
+}
+impl Drives {
+    fn tick(&mut self, dt: f32, traits: [f32; 6], asleep: bool) {
+        let [cur, social, play, _, bold, _] = traits;
+        let dt = if asleep { dt * 0.12 } else { dt };
+        for (drive, period, trait_value) in [
+            (&mut self.company, 135., social),
+            (&mut self.play, 95., play),
+            (&mut self.wander, 58., bold),
+            (&mut self.explore, 79., cur),
+            (&mut self.mark, 98., 0.5 * (cur + bold)),
+        ] {
+            *drive = (*drive + dt * (0.5 + trait_value) / period).min(1.);
+        }
+    }
+    fn signals(self) -> [f32; 5] {
+        [
+            self.company,
+            self.play,
+            self.wander,
+            self.explore,
+            self.mark,
+        ]
+        .map(|v| v * 2. - 1.)
+    }
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Needs {
+    pub drives: Drives,
     pub food: f32,
     pub water: f32,
     pub cooldown: f32,
@@ -141,6 +203,7 @@ pub struct Needs {
 impl Default for Needs {
     fn default() -> Self {
         Self {
+            drives: Drives::default(),
             food: 0.55,
             water: 0.64,
             cooldown: 0.,
@@ -151,10 +214,12 @@ impl Default for Needs {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Cat {
+    pub affect: crate::affect::Affect,
     pub needs: Needs,
     pub energy: f32,
     pub trust: f32,
     pub stimulation: f32,
+    pub touch_load: f32,
     pub date: f64,
     pub paused: bool,
 }
@@ -162,9 +227,11 @@ impl Default for Cat {
     fn default() -> Self {
         Self {
             needs: Needs::default(),
+            affect: Default::default(),
             energy: 0.94,
             trust: 0.3,
             stimulation: 0.,
+            touch_load: 0.,
             date: 0.,
             paused: false,
         }
@@ -193,6 +260,9 @@ pub fn cue_name(c: &str) -> &str {
         "floor" => "Au sol",
         "rest" => "Repos",
         "lift" => "Portage",
+        "motion" => "Écran",
+        "fall" => "Lâcher",
+        "lost" => "Appui perdu",
         _ => "Promenade",
     }
 }
@@ -205,15 +275,54 @@ fn unlabelled() -> usize {
     CUES.len()
 }
 impl Brain {
+    fn motor_input(&self) -> [f32; 32] {
+        // Bias plus 31 pools of neurons. Normalize the update so a busy
+        // context never counts as several independent experiences.
+        let mut x = [0.; 32];
+        x[0] = 1.;
+        for (i, &v) in self.context.iter().enumerate() {
+            x[1 + i % 31] += v;
+        }
+        for v in &mut x[1..] {
+            *v = (*v / 5.75).tanh();
+        }
+        x
+    }
+    pub fn technique_scores(&self, height: usize) -> [f32; 5] {
+        let x = self.motor_input();
+        std::array::from_fn(|i| dot(&self.techniques[height][i].weights, &x).tanh())
+    }
+    pub fn stroke_result(&mut self, height: usize, style: usize, hit: bool) {
+        let x = self.motor_input();
+        let t = &mut self.techniques[height][style];
+        t.attempts += 1;
+        t.contacts += u64::from(hit);
+        let target = if hit { 1. } else { -1. };
+        let error = target - dot(&t.weights, &x).tanh();
+        let scale = 0.26 * error / dot(&x, &x);
+        for (w, feature) in t.weights.iter_mut().zip(x) {
+            *w = (*w * 0.998 + scale * feature).clamp(-1.5, 1.5);
+        }
+    }
     pub fn init(&mut self, seed: u64, activity: f32, affection: f32, play: f32) {
         let existing = self.traits.iter().any(|&v| v > 0.);
+        let old_cues = self.embeddings.len();
+        if (15..CUES.len()).contains(&old_cues) {
+            // Each version used its first unused index for unlabelled samples.
+            for e in &mut self.replay {
+                if e.cue == old_cues {
+                    e.cue = unlabelled();
+                }
+            }
+            self.embeddings.resize_with(CUES.len(), || vec![0.; H]);
+        }
         if existing
             && self.context.len() == H
             && self.input.len() == H
             && self.recurrent.len() == H
             && self.recurrent.iter().all(|r| r.len() == LINKS)
             && self.output.len() == A
-            && self.embeddings.len() == 15
+            && self.embeddings.len() == CUES.len()
             && self
                 .output
                 .iter()
@@ -226,7 +335,7 @@ impl Brain {
         let old = std::mem::take(&mut self.output);
         let old_input = std::mem::take(&mut self.input);
         let old_recurrent = std::mem::take(&mut self.recurrent);
-        self.embeddings = vec![vec![0.; H]; 15];
+        self.embeddings = vec![vec![0.; H]; CUES.len()];
         self.context.resize(H, 0.);
         self.input = vec![[0.; N]; H];
         self.recurrent = vec![vec![0.; LINKS]; H];
@@ -315,6 +424,8 @@ impl Brain {
                     .sum::<f32>();
                 (dot(&self.input[i], &e.input)
                     + memory
+                    + 0.24 * e.motives[i % e.motives.len()]
+                    + 0.22 * e.emotions[i % 8]
                     + self.embeddings.get(e.cue).map_or(0., |v| v[i]))
                 .tanh()
             })
@@ -347,6 +458,15 @@ impl Brain {
         self.steps += 1;
         e.reward - pred
     }
+    pub fn retarget_play(&mut self, cue: &str) {
+        let pref = self.affinity(cue);
+        if let Some((name, e)) = self.pending.as_mut() {
+            *name = cue.into();
+            e.cue = CUES.iter().position(|&n| n == cue).unwrap_or(4);
+            e.input[7] = pref;
+            self.reason = cue.into();
+        }
+    }
     pub fn learn(&mut self, reward: f32) {
         let Some((cue, mut e)) = self.pending.take() else {
             return;
@@ -371,7 +491,10 @@ impl Brain {
             reward: r,
             error: self.error,
         });
-        if matches!(cue.as_str(), "pointer" | "laser" | "feather" | "yarn") {
+        if matches!(
+            cue.as_str(),
+            "pointer" | "laser" | "feather" | "yarn" | "motion"
+        ) {
             self.attempts += 1;
             self.contacts += u64::from(r > 0.)
         }
@@ -403,6 +526,9 @@ impl Cat {
         } else {
             0.
         };
+        if self.affect.causes[1].is_empty() {
+            self.affect.levels[1] = self.trust;
+        }
         self.tick(elapsed, 0., true);
         let b = &mut self.needs.memory;
         b.signals[..5].copy_from_slice(&[
@@ -414,6 +540,8 @@ impl Cat {
         ]);
     }
     pub fn tick(&mut self, dt: f32, effort: f32, sleep: bool) {
+        self.affect.tick(dt, self.trust);
+        self.needs.drives.tick(dt, self.needs.memory.traits, sleep);
         let d = dt * (1. + effort * 0.55);
         self.needs.food = (self.needs.food - d / 21600.).max(0.);
         self.needs.water = (self.needs.water - d / 14400.).max(0.);
@@ -426,10 +554,33 @@ impl Cat {
                     0.056
                 }
             } else {
-                0.002 - effort * 0.017
+                -0.0007 - effort * 0.013
             })
         .clamp(0., 1.);
         self.stimulation = (self.stimulation - dt * 0.046).max(0.);
+        // A series of gentle strokes can be enough even when none is irritating.
+        self.touch_load *= (-dt / 48.).exp();
+    }
+    pub fn learn(&mut self, reward: f32) {
+        let b = &mut self.needs.memory;
+        if b.pending.is_none() {
+            return;
+        }
+        b.learn(reward);
+        let cue = b.last.as_deref().unwrap_or("");
+        let state = &mut self.affect;
+        state.pulse(3, (b.error.abs() - 0.25).max(0.) * 0.46, cue);
+        if reward > 0. {
+            state.pulse(0, 0.57 * reward, cue);
+            if matches!(cue, "head" | "back" | "food" | "water" | "lift") {
+                state.pulse(1, 0.28 * reward, cue);
+            }
+        } else if matches!(cue, "belly" | "tail" | "head" | "back" | "lift") {
+            state.pulse(5, -reward * 0.97, cue);
+            state.pulse(6, -reward * 0.64, cue);
+        } else {
+            state.pulse(4, -reward * 0.61, cue);
+        }
     }
     pub fn choose(&mut self, cue: &str, novelty: f32, near: f32, allowed: &[Act]) -> Act {
         let b = &mut self.needs.memory;
@@ -454,7 +605,12 @@ impl Cat {
             bold,
             appetite,
         ];
+        let drives = self.needs.drives;
+        let natural =
+            matches!(cue, "edge" | "floor" | "rest" | "food" | "water") && allowed.contains(&Sleep);
         let mut e = Experience {
+            motives: drives.signals(),
+            emotions: self.affect.levels,
             cue: CUES.iter().position(|&n| n == cue).unwrap_or(12),
             previous: b.context.clone(),
             input: x.map(|v| 2. * v - 1.),
@@ -471,11 +627,22 @@ impl Cat {
                 Walk => 0.48 + self.energy * 0.56,
                 Look => 0.38 + cur * 0.5,
                 Sleep => 2.2 - 3. * self.energy,
-                Play => play + near + self.energy * 0.7 + pref - 0.85 - load,
+                Play => {
+                    play + near + self.energy * 0.7 + pref - 0.85 - load
+                        + (novelty - 0.4).max(0.) * 1.6
+                }
                 Cuddle => {
+                    let safe = matches!(cue, "head" | "back");
+                    let comfort =
+                        0.24 + 0.31 * social + 0.31 * patience + 0.13 * self.trust + 0.10 * pref;
                     0.57 + social
                         + self.trust
-                        + pref
+                        + if safe {
+                            pref * 0.52 + novelty * (1. - load) * 0.45
+                                - 10. * (self.touch_load - comfort).max(0.)
+                        } else {
+                            pref
+                        }
                         + if cue == "head" {
                             0.64
                         } else if cue == "back" {
@@ -501,11 +668,41 @@ impl Cat {
             } else {
                 0.
             };
-            let score = prior + 0.87 * dot(&b.output[a as usize], &h).tanh() - habituation;
+            let urge = match a {
+                Walk if natural => (drives.wander - 0.44) * 1.5,
+                Explore if natural => (drives.explore - 0.5) * 1.3,
+                Sleep if natural => (0.44 - self.energy).max(0.) * 4.,
+                Rub if natural => (drives.mark - 0.65) * 2.5,
+                Cuddle if natural => (drives.company - 0.8) * 3.1 + 1.1,
+                Play => (drives.play - 0.50) * 1.23,
+                Ask => (f.max(w) - 0.65).max(0.) * 3.,
+                _ => 0.,
+            };
+            let [joy, trust, fear, surprise, sadness, disgust, anger, anticipation] =
+                self.affect.levels;
+            let feeling = match a {
+                Play => 0.34 * joy + 0.19 * anticipation - 1.1 * fear - anger,
+                Look => 0.45 * surprise + 0.22 * fear,
+                Sleep => 0.46 * sadness,
+                Cuddle => 0.36 * trust - 2.45 * self.affect.wary() - 0.86 * disgust,
+                Leave if !natural => 1.43 * fear + 0.78 * disgust + 0.6 * anger,
+                Hiss => 2.25 * anger,
+                _ => 0.,
+            };
+            let score =
+                prior + urge + feeling + 0.87 * dot(&b.output[a as usize], &h).tanh() - habituation;
             ranked.push((a, score));
         }
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let action = ranked[0].0;
+        let action = if natural
+            && ranked.len() > 1
+            && ranked[0].1 - ranked[1].1 < 0.44
+            && (b.decision == Some(ranked[0].0) || fastrand::f32() < 0.24)
+        {
+            ranked[1].0
+        } else {
+            ranked[0].0
+        };
         e.action = action as usize;
         b.decisions += 1;
         for inhibit in &mut b.fatigue {
@@ -567,6 +764,55 @@ mod tests {
         let head = m.embeddings[0].clone();
         m.consolidate();
         assert_eq!(m.embeddings[0], head);
+    }
+    #[test]
+    fn new_motion_cue_preserves_previous_network_and_replay() {
+        let mut original = cat(42);
+        original.choose("head", 0.6, 0.8, &[Cuddle, Leave]);
+        let b = &mut original.needs.memory;
+        b.learn(0.7);
+        b.embeddings.truncate(15);
+        b.replay[0].cue = 15;
+        let mut saved = serde_json::to_value(&original).unwrap();
+        saved["needs"]["memory"]
+            .as_object_mut()
+            .unwrap()
+            .remove("techniques");
+        saved["needs"]["memory"]["replay"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("motives");
+        let mut restored: Cat = serde_json::from_value(saved).unwrap();
+        restored.restore(987, [1.; 3]);
+        let b = &mut restored.needs.memory;
+        assert_eq!(b.replay[0].cue, unlabelled());
+        assert_eq!(b.replay[0].motives, [0.; 5]);
+        assert_eq!(b.steps, 1);
+        assert_eq!(b.output, original.needs.memory.output);
+        assert_eq!(&b.embeddings[..15], &original.needs.memory.embeddings);
+        b.consolidate();
+        assert_eq!(b.embeddings[15], vec![0.; H]);
+        assert_eq!(b.technique_scores(0), [0.; 5]);
+    }
+    #[test]
+    fn learns_strokes_by_context_and_height_and_restores_them() {
+        let mut c = cat(41);
+        let b = &mut c.needs.memory;
+        for _ in 0..8 {
+            b.context.fill(0.3);
+            b.stroke_result(0, 3, true);
+            b.context.fill(-0.3);
+            b.stroke_result(0, 3, false);
+        }
+        assert!(b.technique_scores(0)[3] < -0.5);
+        b.context.fill(0.3);
+        let restored: Cat = serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
+        let b = &restored.needs.memory;
+        assert!(b.technique_scores(0)[3] > 0.5);
+        assert_eq!(b.technique_scores(0)[2], 0.);
+        assert_eq!(b.technique_scores(2), [0.; 5]);
+        assert_eq!(b.techniques[0][3].contacts, 8);
+        assert_eq!(b.techniques[0][3].attempts, 16);
     }
     #[test]
     fn individual() {
