@@ -10,74 +10,135 @@ struct Yarn {
     var lastBounce = -10.0
 
     init(cat: Cat) {
-        radius = cat.scale * 12
+        radius = max(11, cat.scale * 15)
         p = CGPoint(x: cat.pos.x + cat.dir * 92 * cat.scale, y: cat.pos.y + radius + 35 * cat.scale)
         vx = -cat.dir * 31 * cat.scale
     }
 
-    mutating func update(cat: Cat, area: CGRect, dt: CGFloat, now: Double) {
+    var grip: CGPoint?
+    var previousTime = 0.0
+    var compression: CGFloat = 0
+    var swing: CGFloat = 0
+    var trail: CGFloat = -1
+    var floorGap: CGFloat = 0
+
+    mutating func pickUp(_ cursor: CGPoint, at now: Double) {
+        grip = CGPoint(x: p.x - cursor.x, y: p.y - cursor.y)
+        previousTime = now
+        vx = 0
+        vy = 0
+    }
+    mutating func drag(_ cursor: CGPoint, at now: Double) {
+        guard let grip else { return }
+        let dt = max(0.005, now - previousTime)
+        let next = CGPoint(x: cursor.x + grip.x, y: cursor.y + grip.y)
+        let blend = 1 - exp(-40 * dt)
+        vx += (clampValue((next.x - p.x) / dt, -1230, 1230) - vx) * blend
+        vy += (clampValue((next.y - p.y) / dt, -950, 950) - vy) * blend
+        angle -= (next.x - p.x) / radius * 0.42
+        p = next
+        previousTime = now
+    }
+    mutating func release(at now: Double) {
+        let decay = exp(-max(0, now - previousTime - 0.032) * 21)
+        vx *= decay
+        vy *= decay
+        grip = nil
+    }
+    mutating func update(cat: Cat, area: CGRect, dt: CGFloat, now: Double, paw: CGPoint?) {
         let scale = cat.scale
-        let dx = p.x - cat.pos.x
-        let dy = p.y - cat.pos.y
-        if cat.strikes != lastStrike && [.swat, .catchLow].contains(cat.action),
-            cat.elapsed > cat.duration * 0.28, abs(dx) < 87 * scale, abs(dy) < 58 * scale
+        trail += (clampValue(-vx / 93, -1, 1) - trail) * (1 - exp(-dt * 9))
+        swing += (clampValue(vy / 375, -1, 1) - swing) * (1 - exp(-dt * 15))
+        compression *= exp(-dt * 17)
+        if grip != nil {
+            floorGap = 60
+            return
+        }
+        if let paw, cat.strikes != lastStrike && [.swat, .catchLow, .reachUp].contains(cat.action),
+            hypot(paw.x - p.x, paw.y - p.y) <= radius + 5.0 * scale
         {
             lastStrike = cat.strikes
             lastBounce = now
-            vx = cat.dir * CGFloat.random(in: 240...430) * scale
-            vy = CGFloat.random(in: 170...278) * scale
+            let tap = cat.strikes % 3 == 1
+            vx = cat.dir * (tap ? 148 : CGFloat.random(in: 310...448)) * scale
+            vy = (tap ? 75 : CGFloat.random(in: 170...278)) * scale
+            compression = 0.17
         }
-        let old = p.y - radius
-        vy -= gravityValue * dt * 0.63
-        p.x += vx * dt
-        p.y += vy * dt
-        angle -= vx * dt / radius
-        if p.x < area.minX + radius || p.x > area.maxX - radius {
-            p.x = clampValue(p.x, area.minX + radius, area.maxX - radius)
-            vx *= -0.75
-        }
-        let ledge = cat.icons.filter { $0.minX <= p.x && $0.maxX >= p.x && $0.maxY <= old + 0.5 }.map(\.maxY).max()
-        let bottom = max(cat.floor.maxY, ledge ?? cat.floor.maxY)
-        if p.y - radius <= bottom && vy < 0 {
-            p.y = bottom + radius
-            vy = abs(vy) > 85 ? -vy * 0.42 : 0
-            vx = approachSpeed(vx, 0, dt, 173 * scale)
+        let count = max(1, Int(ceil(dt * 120)))
+        let h = dt / CGFloat(count)
+        for _ in 0..<count {
+            let old = p.y - radius
+            vy -= gravityValue * h * 0.63
+            p.x += vx * h
+            p.y += vy * h
+            angle -= vx * h / radius
+            let left = area.minX + radius
+            let right = area.maxX - radius
+            if (p.x < left && vx < 0) || (p.x > right && vx > 0) { vx *= -0.75 }
+            p.x = clampValue(p.x, left, right)
+            if p.y > area.maxY - radius {
+                p.y = area.maxY - radius
+                vy = -abs(vy) * 0.46
+            }
+            var bottom = area.minY
+            for r in cat.icons + [cat.floor] where r.minX <= p.x && r.maxX >= p.x && r.maxY <= old + 0.5 {
+                bottom = max(bottom, r.maxY)
+            }
+            if p.y - radius <= bottom && vy < 0 {
+                p.y = bottom + radius
+                if vy < -84 {
+                    compression = min(0.18, -vy / 2450)
+                    vy *= -0.42
+                } else {
+                    vy = 0
+                }
+                vx = approachSpeed(vx, 0, h, 189 * scale)
+            }
+            floorGap = max(0, p.y - radius - bottom)
         }
     }
+}
 
-    func draw(_ ctx: CGContext) {
-        ctx.saveGState()
-        ctx.translateBy(x: 72, y: 72)
-        ctx.scaleBy(x: radius / 12, y: radius / 12)
-        let end = NSBezierPath()
-        end.move(to: CGPoint(x: -4, y: -8))
-        end.curve(
-            to: CGPoint(x: -32, y: -10), controlPoint1: CGPoint(x: -14, y: -18), controlPoint2: CGPoint(x: -25, y: -5))
-        NSColor.systemPink.setStroke()
-        end.lineWidth = 1.6
-        end.stroke()
-        ctx.rotate(by: angle)
-        let ball = NSBezierPath(ovalIn: CGRect(x: -12, y: -12, width: 24, height: 24))
-        NSGradient(colors: [
-            NSColor(calibratedRed: 1, green: 0.72, blue: 0.61, alpha: 1), .systemPink,
-            NSColor(calibratedRed: 0.43, green: 0.05, blue: 0.17, alpha: 1),
-        ])?.draw(in: ball, relativeCenterPosition: CGPoint(x: -0.28, y: 0.45))
-        ball.addClip()
-        for bundle in 0..<3 {
-            ctx.rotate(by: 1.04)
-            for i in 0..<6 {
-                let x = CGFloat(i) * 1.75 - 7
-                let thread = NSBezierPath()
-                thread.move(to: CGPoint(x: x - 4, y: -12))
-                thread.curve(
-                    to: CGPoint(x: x + 5, y: 12), controlPoint1: CGPoint(x: x + 5, y: -6),
-                    controlPoint2: CGPoint(x: x + 6, y: 1))
-                thread.lineWidth = 1
-                NSColor.white.withAlphaComponent(bundle == 2 ? 0.39 : 0.19).setStroke()
-                thread.stroke()
-            }
+// Damped pendulum for the feather. Keep the cord short even on abrupt mouse jumps.
+struct Teaser {
+    var p: CGPoint?
+    var v = CGVector.zero
+    var lastStrike = -1
+    var pinnedUntil = 0.0
+    mutating func advance(anchor: CGPoint, cat: Cat, paw: CGPoint?, now: Double, dt: CGFloat, area: CGRect) -> CGPoint {
+        let length = min(65, 40 * cat.scale)
+        let end = CGPoint(x: anchor.x, y: anchor.y - length)
+        var at = p ?? end
+        let h = min(dt, 0.036)
+        if let paw, cat.strikes != lastStrike, hypot(paw.x - at.x, paw.y - at.y) < 14 * cat.scale {
+            lastStrike = cat.strikes
+            pinnedUntil = now + 0.12
         }
-        ctx.restoreGState()
+        if let paw, now < pinnedUntil {
+            at = paw
+            v = CGVector(dx: cat.dir * 212 * cat.scale, dy: 96 * cat.scale)
+        } else {
+            v.dx += ((end.x - at.x) * 128 - v.dx * 9) * h
+            v.dy += ((end.y - at.y) * 186 - v.dy * 14) * h
+            at.x += v.dx * h
+            at.y += v.dy * h
+        }
+        var x = at.x - anchor.x
+        var y = at.y - anchor.y
+        let distance = hypot(x, y)
+        if distance > length + 13 {
+            x /= distance
+            y /= distance
+            let radial = max(0, v.dx * x + v.dy * y)
+            v.dx -= radial * x
+            v.dy -= radial * y
+            at = CGPoint(x: anchor.x + x * (length + 13), y: anchor.y + y * (length + 13))
+        }
+        let pad = 12 * cat.scale
+        at.x = clampValue(at.x, area.minX + pad, area.maxX - pad)
+        at.y = clampValue(at.y, area.minY + pad, area.maxY - pad)
+        p = at
+        return at
     }
 }
 

@@ -2,6 +2,7 @@ import AppKit
 
 final class Art {
     private var animator = Animator()
+    private(set) var paw: CGPoint?
     private let cache = NSCache<NSString, NSImage>()
     private let root: URL
     private var grips = [String: [[CGFloat]]]()
@@ -36,17 +37,24 @@ final class Art {
         let pair = list[max(0, min(list.count - 1, Int(phase * CGFloat(list.count))))]
         return CGPoint(x: pair[0], y: pair[1])
     }
-    func animate(_ cat:Cat,point:CGPoint,rubbing:Bool,now:Double) -> NSImage {
-        let (clip,phase,direction) = cat.frame
-        let relative = SIMD2<Float>(Float((point.x-cat.pos.x)*direction/cat.scale),Float((point.y-cat.pos.y)/cat.scale))
-        if let motion = animator.sample(clip,phase:Float(phase),short:!coat.long,point:relative,rubbing:rubbing,now:now,doubleTap:cat.strikes%3==0) {
-            let frame = render(clip,Float(phase),style:coat,motion:motion)
-            let image = NSImage(size:NSSize(width:192,height:144))
+    func animate(_ cat: Cat, point: CGPoint, rubbing: Bool, now: Double) -> NSImage {
+        paw = nil
+        let (clip, phase, direction) = cat.frame
+        let relative = SIMD2<Float>(
+            Float((point.x - cat.pos.x) * direction / cat.scale), Float((point.y - cat.pos.y) / cat.scale))
+        if let motion = animator.sample(
+            clip, phase: Float(phase), short: !coat.long, point: relative, rubbing: rubbing, now: now,
+            doubleTap: cat.strikes % 3 == 0)
+        {
+            let frame = render(clip, Float(phase), style: coat, motion: motion) { tip in
+                self.paw = CGPoint(x: cat.pos.x + direction * tip.x * cat.scale, y: cat.pos.y + tip.y * cat.scale)
+            }
+            let image = NSImage(size: NSSize(width: 192, height: 144))
             image.addRepresentation(frame)
             return image
         }
-        animator.remember(clip,Float(phase),short:!coat.long)
-        return frame(clip,phase)
+        animator.remember(clip, Float(phase), short: !coat.long)
+        return frame(clip, phase)
     }
     func frame(_ clip: String, _ phase: CGFloat) -> NSImage {
         guard let count = clips[clip], count > 0 else { fatalError("Animation absente — " + clip) }

@@ -8,6 +8,12 @@ def ramp(lo,hi,x):
     return k*k*(3-2*k)
 
 def sculpt(points, normals, triangles, uv, image):
+    # The GLB repeats vertices along UV seams. Smooth one connected manifold
+    # and keep the UV indices on face corners so no seam can open during posing.
+    _, source, expand = np.unique(points,axis=0,return_index=True,return_inverse=True)
+    corners = np.frombuffer(triangles,"u4")
+    points = points[source]
+    normals = normals[source]
     bpy.ops.wm.read_factory_settings(use_empty=True)
     mesh = bpy.data.meshes.new("Gouttière · maillage UV")
     obj = bpy.data.objects.new("Praline · gouttière",mesh)
@@ -18,7 +24,7 @@ def sculpt(points, normals, triangles, uv, image):
         return np.ascontiguousarray(p[:,[0,2,1]]*[1,-1,1],np.float32).ravel()
     mesh.vertices.add(len(points))
     mesh.vertices.foreach_set("co",coords(points))
-    faces = np.frombuffer(triangles,"u4").astype("i4")
+    faces = expand[corners].astype("i4")
     mesh.loops.add(len(faces))
     mesh.loops.foreach_set("vertex_index",faces)
     mesh.polygons.add(len(faces)//3)
@@ -26,7 +32,7 @@ def sculpt(points, normals, triangles, uv, image):
     mesh.update(calc_edges=True)
     mesh.polygons.foreach_set("use_smooth",np.ones(len(faces)//3,dtype=bool))
     texture = mesh.uv_layers.new(name="Pelage")
-    uvs = uv[faces].copy()
+    uvs = uv[corners].copy()
     uvs[:,1] = 1-uvs[:,1]
     texture.uv.foreach_set("vector",uvs.ravel())
     obj.shape_key_add(name="Base")
@@ -63,15 +69,25 @@ def sculpt(points, normals, triangles, uv, image):
     # The crown is a little wider than the jaw. Pull the neck in behind the jaw.
     shape[:,0] += .06*x*collar
     shape[:,2] -= .017*narrow
-    k = key("Arcades, museau et joues",points+shape)
+    key("Arcades, museau et joues",points+shape)
+    # Centre the throat below the skull. The scan had a lateral fold behind
+    # the right cheek where the animal originally looked over its shoulder.
+    neck = ramp(.31,.43,y)*(1-ramp(.453,.54,y))*ramp(.218,.36,z)
+    excess = ramp(.033,.135,x)*ramp(.257,.338,z)*(1-ramp(.42,.51,z))
+    correction = np.zeros_like(points)
+    correction[:,0] -= neck*(.016 + .052*excess) + .015*neck*x
+    correction[:,2] -= .039*neck*ramp(.36,.5,z)*(1-ramp(.434,.485,y))
+    correction[:,0] -= .010*neck*np.tanh(x*16)
+    correction[:,1] -= .012*neck*excess
+    key("Attache du crâne et gorge",points+correction)
     final = skull+shape
     skin = obj.vertex_groups.new(name="Gorge")
-    strip = (Y>.353)&(Y<.467)&(Z>.257)
+    strip = (Y>.325)&(Y<.471)&(Z>.23)
     skin.add(np.flatnonzero(strip).tolist(),1.,'REPLACE')
     mod=obj.modifiers.new("Lissage de la gorge","SMOOTH")
     mod.vertex_group=skin.name
     mod.factor=.68
-    mod.iterations=18
+    mod.iterations=14
     bpy.context.view_layer.update()
     deps=bpy.context.evaluated_depsgraph_get()
     eval_obj=obj.evaluated_get(deps)
@@ -106,4 +122,4 @@ def sculpt(points, normals, triangles, uv, image):
     obj.data.materials.append(material)
     bpy.context.preferences.filepaths.save_version=0
     bpy.ops.wm.save_as_mainfile(filepath=str(Path("work/Praline.blend").resolve()),compress=True)
-    return final,ns
+    return final[expand],ns[expand]

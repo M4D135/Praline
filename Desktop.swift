@@ -33,7 +33,7 @@ final class Desktop {
     private(set) var rects: [CGRect] = []
     private var reading = false
     private var positions: [CGPoint] = []
-    var enabled = UserDefaults.standard.bool(forKey: "Bureau") {
+    var enabled = UserDefaults.standard.object(forKey: "Bureau") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(enabled, forKey: "Bureau")
             if !enabled {
@@ -103,7 +103,7 @@ final class Desktop {
                 let settings = UserDefaults(suiteName: "com.apple.finder")?.dictionary(forKey: "DesktopViewSettings")
                 let options = settings?["IconViewSettings"] as? [String: Any]
                 let size = (options?["iconSize"] as? NSNumber)?.doubleValue ?? 64
-                let newPoint = current.first { !self.positions.contains($0) }
+                let newPoint = self.positions.isEmpty ? nil : current.first { !self.positions.contains($0) }
                 self.positions = current
                 self.redraw(shelves(current, icon: size, top: top))
                 let target = newPoint.flatMap { point in

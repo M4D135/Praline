@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import simd
 
 final class Overlay: NSPanel {
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
@@ -42,6 +43,20 @@ func ledges(_ windows: [CGRect], area: CGRect, height: CGFloat) -> [CGRect] {
     return result
 }
 
+// A stroke owns its whole drag, even if it leaves the silhouette or crosses the nape.
+enum TouchGesture {
+    case waiting, lifting, stroke, carry
+    mutating func move(x: CGFloat, y: CGFloat, after seconds: Double) {
+        if self == .waiting {
+            guard hypot(x, y) >= 3 else { return }
+            self = seconds >= 0.42 && y > abs(x) * 1.24 ? .lifting : .stroke
+        }
+        if self == .lifting {
+            if y < 1 || abs(x) > max(5, y * 0.82) { self = .stroke } else if y >= 16 { self = .carry }
+        }
+    }
+}
+
 final class CatView: NSView {
     weak var controller: PralineController?
     let art = Art()
@@ -51,7 +66,8 @@ final class CatView: NSView {
     var press: CGPoint?
     var lastTouch: CGPoint?
     var travel: CGFloat = 0
-    var stroking = false
+    var gesture = TouchGesture.waiting
+    var stroking: Bool { gesture == .stroke }
     var pressedAt: Double = 0
     var touchSpot: Cat.Spot = .back
 
@@ -97,7 +113,7 @@ final class CatView: NSView {
         lastTouch = p
         pressedAt = event.timestamp
         travel = 0
-        stroking = false
+        gesture = .waiting
         touchSpot = controller?.cat.spot(p) ?? .back
     }
 
@@ -107,13 +123,13 @@ final class CatView: NSView {
         let scale = c.cat.scale
         travel += hypot(p.x - lastTouch.x, p.y - lastTouch.y) / scale
         self.lastTouch = p
-        let lift = abs(press.y-p.y)>20*scale && abs(press.y-p.y)>0.82*abs(press.x-p.x)
-        if c.cat.action == .held || lift || (!stroking && travel>14 && !containsBody(p) && abs(press.y-p.y)>9*scale) {
+        let wasStroking = stroking
+        gesture.move(x: (p.x - press.x) / scale, y: (p.y - press.y) / scale, after: event.timestamp - pressedAt)
+        if gesture == .carry {
             c.holdTo(p)
-        } else if travel > 3.2 && (!stroking || containsBody(p)) {
+        } else if stroking && (!wasStroking || (travel > 3.2 && containsBody(p))) {
             let force = travel / max(0.06, event.timestamp - pressedAt)
-            c.pet(stroking ? c.cat.spot(p) : touchSpot, force: clampValue(force / 190, 0.75, 2))
-            stroking = true
+            c.pet(wasStroking ? c.cat.spot(p) : touchSpot, force: clampValue(force / 190, 0.75, 2))
             travel = 0
             pressedAt = event.timestamp
         }
@@ -135,6 +151,22 @@ final class PralineController: NSObject {
     let interior = Interior()
     let voice = Voice()
     var yarn: Yarn?
+    var teaser = Teaser()
+    var playTarget: CGPoint?
+    var lastBurst = 0
+    func moveBall(_ p: CGPoint, at time: Double, phase: NSEvent.EventType) {
+        guard toy == .yarn, !paused else { return }
+        if phase == .leftMouseDown {
+            yarn?.pickUp(p, at: time)
+            if cat.onFeet { cat.respond(to: p) }
+        } else if phase == .leftMouseUp {
+            yarn?.release(at: time)
+            nextPlay = time + 0.12
+        } else {
+            yarn?.drag(p, at: time)
+        }
+    }
+
     var nextStroke = 0.0
     var lastPet = -2.0
     var lastToyPoint = CGPoint.zero
@@ -166,6 +198,12 @@ final class PralineController: NSObject {
     var toy = Toy.none {
         didSet {
             yarn = toy == .yarn ? Yarn(cat: cat) : nil
+            effect.ignoresMouseEvents = true
+            teaser = Teaser()
+            playTarget = nil
+            toyView.reset()
+            gesture = CallGesture()
+            called = -20
             effect.orderOut(nil)
             nextPlay = 0
             if cat.onFeet { cat.clearPlans() }
@@ -204,14 +242,11 @@ final class PralineController: NSObject {
         let size = UserDefaults.standard.double(forKey: "Taille")
         cat.scale = size > 1 ? 1.6 : size > 0 && size < 1 ? 0.6 : 1
         applyProfile()
-        if interior.enabled && windowsEnabled && !UserDefaults.standard.bool(forKey: "DemandeAX") {
-            UserDefaults.standard.set(true, forKey: "DemandeAX")
-            interior.request()
-        }
         if CommandLine.arguments.contains("--bureau") { desktop.enabled = true }
         item.button?.target = self
         item.button?.action = #selector(menuFromBar)
         effect.contentView = toyView
+        toyView.owner = self
         effect.isOpaque = false
         effect.hasShadow = false
         effect.backgroundColor = .clear
@@ -261,10 +296,11 @@ final class PralineController: NSObject {
 
     func display() {
         let (clip, phase, direction) = cat.frame
-        let aim = yarn?.p ?? (cat.action == .focus ? cat.hunt : nil) ?? NSEvent.mouseLocation
-        let image = view.art.animate(cat,point:aim,rubbing:view.press != nil,now:ProcessInfo.processInfo.systemUptime)
+        let aim = playTarget ?? (cat.action == .focus ? cat.hunt : nil) ?? NSEvent.mouseLocation
+        let image = view.art.animate(
+            cat, point: aim, rubbing: view.press != nil, now: ProcessInfo.processInfo.systemUptime)
         let shadow =
-            cat.pos.y > screen.frame.minY + 2 && cat.action != .held && cat.action != .climb
+            cat.pos.y > screen.frame.minY + 2 && cat.action != .held && cat.action != .rebound
             && (cat.action != .jump || cat.elapsed + cat.flight < cat.duration)
         let s = cat.scale
         if cat.action == .held {
@@ -338,7 +374,7 @@ final class PralineController: NSObject {
                 cat.destination = dock
                 cat.target.y = dock.maxY
             }
-            if onDock && cat.action != .held && cat.action != .jump && cat.action != .climb {
+            if onDock && cat.action != .held && cat.action != .jump && cat.action != .rebound {
                 cat.ground = dock
                 cat.pos = CGPoint(x: cat.safeX(cat.pos.x, on: dock), y: dock.maxY)
                 if cat.action == .turn || cat.action == .walk || cat.action == .run {
@@ -347,7 +383,7 @@ final class PralineController: NSObject {
             }
         }
         cat.ceiling = area.maxY
-        cat.canClimb =
+        cat.fullWidthFloor =
             windowsEnabled && abs(dock.minX - screen.frame.minX) < 1 && abs(dock.maxX - screen.frame.maxX) < 1
             && dock.minY <= screen.frame.minY + 1
         interior.refresh(window: frontWindow, area: area, height: 93 * cat.scale, active: windowsEnabled) {
@@ -371,12 +407,10 @@ final class PralineController: NSObject {
                 }
             }
         }
-        if cat.action == .held || cat.action == .jump || cat.action == .climb { return }
-        if !cat.canClimb && cat.wall != nil {
-            cat.wall = nil
-            cat.begin(.idle, for: 0.22)
-        }
-        if let moved, cat.icons.contains(moved), moved != cat.ground {
+        if cat.action == .held || cat.action == .jump || cat.action == .rebound { return }
+        if let moved, cat.icons.contains(moved), moved != cat.ground, cat.reachable(moved),
+            cat.icons.contains(cat.ground) || cat.ground == cat.floor
+        {
             cat.clearPlans()
             cat.reach(moved)
         } else if cat.ground != cat.floor && !cat.icons.contains(cat.ground) {
@@ -415,11 +449,6 @@ final class PralineController: NSObject {
             nextRead = now + 0.12
         }
         pressed = down
-        if let p0 = view.press, !view.stroking, down, cat.onFeet, now-view.pressedAt>0.14,
-            hypot(p0.x-p.x,p0.y-p.y)<7*cat.scale {
-            pet(view.touchSpot)
-            view.stroking = true
-        }
         if !paused && view.press == nil && !popover.isShown {
             if now >= nextCheck {
                 refresh()
@@ -433,8 +462,8 @@ final class PralineController: NSObject {
             cat.update(dt)
         } else if !paused && view.stroking && view.press != nil && cat.action != .held {
             cat.update(dt)
-            if [.arch,.nuzzle].contains(cat.action), cat.elapsed>cat.duration*0.68, now-lastPet<0.44 {
-                cat.elapsed=cat.duration*0.68
+            if [.arch, .nuzzle].contains(cat.action), cat.elapsed > cat.duration * 0.68, now - lastPet < 0.44 {
+                cat.elapsed = cat.duration * 0.68
             }
         } else if cat.action == .held {
             cat.elapsed += dt
@@ -472,8 +501,10 @@ final class PralineController: NSObject {
     func pet(_ spot: Cat.Spot, force: CGFloat = 1) {
         let now = ProcessInfo.processInfo.systemUptime
         guard !paused, cat.onFeet, cat.action != .recoil else { return }
-        let shifted = (spot == .head && cat.action == .arch) || (spot == .back && cat.action == .nuzzle) || (spot == .tail && cat.action != .flick) || (spot == .belly && cat.action != .belly)
-        guard now>=nextStroke || (shifted && now-lastPet > 0.16) else { return }
+        let shifted =
+            (spot == .head && cat.action == .arch) || (spot == .back && cat.action == .nuzzle)
+            || (spot == .tail && cat.action != .flick) || (spot == .belly && cat.action != .belly)
+        guard now >= nextStroke || (shifted && now - lastPet > 0.16) else { return }
         nextStroke = now + 0.5
         lastPet = now
         nextPlay = now + 1.9
@@ -484,37 +515,45 @@ final class PralineController: NSObject {
         voice.play(cat.action)
     }
 
-    func play(_ p: CGPoint, now: Double, dt: Double, down: Bool) {
+    func play(_ cursor: CGPoint, now: Double, dt: Double, down: Bool) {
+        var p = cursor
+        let paw = view.art.paw
+        toyView.toyScale = cat.scale
         if toy == .yarn, var ball = yarn {
-            ball.update(cat: cat, area: screen.frame, dt: dt, now: now)
-            if [.idle, .look, .walk].contains(cat.action) && now > nextPlay && now - ball.lastBounce > 0.42
-                && cat.approach == nil
-            {
-                cat.respond(to: ball.p)
-                nextPlay = now + 1.1 / cat.playfulness
+            if ball.grip != nil && !down { ball.release(at: now) }
+            ball.update(cat: cat, area: screen.frame, dt: dt, now: now, paw: paw)
+            if ball.lastBounce == now {
+                lastBurst += 1
+                nextPlay = now + (lastBurst % 4 == 0 ? 3.8 : 0.35)
+            }
+            p = ball.p
+            if ball.grip == nil && !down {
+                effect.ignoresMouseEvents = hypot(cursor.x - p.x, cursor.y - p.y) > ball.radius + 2
             }
             yarn = ball
             toyView.yarn = ball
-            toyView.toy = toy
-            toyView.pulse = 1
-            toyView.needsDisplay = true
-            effect.setFrameOrigin(CGPoint(x: ball.p.x - 72, y: ball.p.y - 72))
-            if !effect.isVisible { effect.orderFrontRegardless() }
-            return
+        } else if toy == .feather {
+            p = teaser.advance(anchor: cursor, cat: cat, paw: paw, now: now, dt: dt, area: screen.frame)
+            toyView.string = CGPoint(x: cursor.x - p.x, y: cursor.y - p.y)
+            toyView.flutter(delta: cursor.x - mouse.x, dt: dt, now: now)
+        } else if toy == .laser {
+            toyView.lightTrail(from: lastToyPoint, to: p, dt: dt)
         }
-        let moving = p != mouse && !down && screen.frame.contains(p)
+        playTarget = toy == .none ? nil : p
+        let toyActive = toy == .yarn || (toy != .none && (cursor != mouse || p != lastToyPoint))
+        let moving = (toy == .none ? p != mouse && !down : toyActive) && screen.frame.contains(p)
         let dx = p.x - cat.pos.x
         let dy = p.y - cat.pos.y
         let distance = hypot(dx, dy) / cat.scale
         let available = [Action.idle, .walk, .run, .look].contains(cat.action)
         if down || now - lastPet < 1.6 { gesture = CallGesture() }
         if toy != .none && cat.action == .focus && moving { cat.hunt = p }
-        if toy != .none && moving && cat.action == .stalk && cat.approach != nil {
+        if toy != .none && moving && [.stalk, .run, .walk].contains(cat.action) && cat.approach != nil {
             cat.approach = p
             let x = cat.safeX(p.x - cat.dir * 41 * cat.scale, on: cat.ground)
-            if (x - cat.pos.x) * cat.dir > 0 && abs(x - cat.pos.x) < 180 * cat.scale { cat.target.x = x }
+            if (x - cat.pos.x) * cat.dir > 0 && abs(x - cat.pos.x) < 380 * cat.scale { cat.target.x = x }
         }
-        if moving && now - lastPet > 1.6 && now - called > 2.2 && gesture.sample(p.x, now) {
+        if toy == .none && moving && now - lastPet > 1.6 && now - called > 2.2 && gesture.sample(p.x, now) {
             called = now
             lastCall = p
             nextPlay = now + 1.6
@@ -531,10 +570,10 @@ final class PralineController: NSObject {
                 || (distance < 220 && distance > 90 && now > nextChase && Int.random(in: 0..<42) == 0)
             {
                 cat.respond(to: p)
-                nextPlay = now + (toy == .none ? 2.4 : 0.8)
+                nextPlay = now + (toy == .none ? 2.4 : (toy == .yarn ? 1.05 : 0.80) / cat.playfulness)
                 nextChase = now + Double.random(in: 13...28) / cat.playfulness
-            } else if distance < 106 && dy > -14 * cat.scale && dy < 101 * cat.scale && abs(dx) > 17*cat.scale {
-                if cat.action == .look || distance < 55 { cat.strike(p) } else { cat.respond(to:p) }
+            } else if distance < 106 && dy > -14 * cat.scale && dy < 101 * cat.scale && abs(dx) > 17 * cat.scale {
+                if cat.action == .look || distance < 55 { cat.strike(p) } else { cat.respond(to: p) }
                 nextPlay = now + Double.random(in: 1.9...3.1)
             } else if distance < 173 && abs(dy) > 5 && cat.action != .run {
                 attentionTarget = clampValue((dy / cat.scale + 10) / 130, 0, 1)
@@ -552,7 +591,7 @@ final class PralineController: NSObject {
         let pulse = min(1, (now - called) / 0.82)
         if toy != .none || pulse < 1 {
             let at = pulse < 1 ? (cat.call ?? lastCall) : p
-            if at != lastToyPoint || toyView.pulse < 1 || toyView.toy != toy || !effect.isVisible {
+            if toy != .none || at != lastToyPoint || toyView.pulse < 1 || toyView.toy != toy || !effect.isVisible {
                 lastToyPoint = at
                 toyView.toy = toy
                 toyView.pulse = pulse
@@ -647,7 +686,7 @@ func runTests() {
         check(!gesture.sample(CGFloat(x), Double(i) * 0.05), "aucun appel sur mouvement ordinaire")
     }
     check(!gesture.sample(85, 0.28) && !gesture.sample(120, 0.38) && gesture.sample(80, 0.48), "appel volontaire")
-    let rows = shelves([CGPoint(x: 310, y: 400), CGPoint(x: 210, y: 400), CGPoint(x: 640, y: 220)], icon: 64, top: 900)
+    let rows = shelves([CGPoint(x: 310, y: 630), CGPoint(x: 210, y: 630), CGPoint(x: 530, y: 480)], icon: 64, top: 900)
     check(rows.count == 2 && rows[0].width > 175, "icônes groupées")
     let dock = CGRect(x: 0, y: 72, width: 1200, height: 0)
     var c = Cat(dock, ceiling: 875)
@@ -659,15 +698,16 @@ func runTests() {
             check(c.pos.x.isFinite && c.frame.1.isFinite, "animation finie")
         }
     }
+    c.pos.x = 475
     c.leap(to: rows[0], x: 260)
     advance(2)
     check(c.ground == rows[0] && c.dir == -1, "demi-tour et saut sur une rangée")
     c.reach(rows[1])
     advance(2)
     check(c.ground == rows[1], "rejoindre un dossier déplacé")
-    c.pos = CGPoint(x: 244, y: 790)
+    c.pos = CGPoint(x: 244, y: 585)
     c.begin(.held)
-    c.drop(at: CGPoint(x: 244, y: 850))
+    c.drop(at: CGPoint(x: 244, y: 655))
     advance(0.9)
     check(c.ground == rows[0], "lâcher sur icône")
     advance(1.5)
@@ -681,7 +721,7 @@ func runTests() {
     advance(1.3)
     check(c.ground == dock && c.pos.y == dock.maxY, "retour au Dock après disparition")
     advance(47)
-    c.pos = CGPoint(x: 640, y: 330)
+    c.pos = CGPoint(x: 530, y: 330)
     c.icons = rows
     c.drop()
     advance(1)
@@ -711,21 +751,65 @@ func runTests() {
         clip: CGRect(x: 80, y: 150, width: 550, height: 400))
     check(hidden.surface(top: 1107, area: full, height: 94) == nil, "rebord hors défilement")
     for scale in [0.6, 1, 1.6] {
+        var neck = TouchGesture.waiting
+        neck.move(x: 0, y: 4, after: 0.1)
+        neck.move(x: 0, y: 38, after: 0.9)
+        check(neck == .stroke, "une caresse verticale au cou reste une caresse")
+        var lift = TouchGesture.waiting
+        lift.move(x: 1, y: 1, after: 0.34)
+        lift.move(x: 1, y: 6, after: 0.46)
+        lift.move(x: 2, y: 18, after: 0.51)
+        check(lift == .carry, "prendre après un maintien immobile")
+        var down = TouchGesture.waiting
+        down.move(x: 0, y: -27, after: 0.74)
+        check(down == .stroke, "caresse descendante")
         var pet = Cat(CGRect(x: 0, y: 0, width: 1710, height: 0), ceiling: 1073)
         pet.scale = scale
         pet.icons = [ledge]
-        pet.canClimb = true
+        pet.fullWidthFloor = true
         for _ in 0..<175 { pet.update(1 / 60) }
         check(pet.ground == ledge && pet.pos.y == 137, "explorer le champ de saisie")
         pet.icons = []
         pet.drop()
-        var climbed = false
-        for _ in 0..<2000 {
+        for _ in 0..<90 { pet.update(1 / 60) }
+        let high = CGRect(x: 180, y: 680, width: 900, height: 1)
+        pet.icons = [high]
+        check(!pet.reachable(high), "pas de saut vers un support hors de portée")
+        pet.nextBounce = .infinity
+        for _ in 0..<2500 {
             pet.update(1 / 60)
-            if pet.action == .climb { climbed = true }
-            check(pet.pos.y >= 0 && pet.pos.y < pet.ceiling, "escalade bornée")
+            check(pet.pos.y == 0, "aucune montée sans support accessible")
         }
-        check(climbed, "escalade sans AX")
+        for sign: CGFloat in [-1, 1] {
+            var sprinter = Cat(pet.floor)
+            sprinter.scale = scale
+            sprinter.fullWidthFloor = true
+            sprinter.dir = sign
+            sprinter.nextBounce = 0
+            let edge = sign < 0 ? pet.floor.minX : pet.floor.maxX
+            sprinter.pos.x = edge - sign * 322 * scale
+            sprinter.walk(to: edge, run: true)
+            var seenImpact = false
+            var peak: CGFloat = 0
+            var previous = abs(sprinter.pos.x - edge)
+            var reversals = 0
+            for _ in 0..<150 {
+                sprinter.update(1 / 90)
+                let gap = abs(sprinter.pos.x - edge)
+                if sprinter.action == .rebound {
+                    if gap > previous && !seenImpact {
+                        reversals += 1
+                        seenImpact = true
+                    }
+                    if seenImpact { check(gap >= previous, "un seul rebond") }
+                    peak = max(peak, sprinter.pos.y)
+                }
+                previous = gap
+                if sprinter.action == .land { break }
+            }
+            check(reversals == 1 && peak < 90 * scale && peak > 84 * scale, "appui bref en course")
+            check(sprinter.dir == -sign && sprinter.pos.y == 0 && sprinter.action == .land, "retour au sol")
+        }
         for dir: CGFloat in [-1, 1] {
             pet.dir = dir
             let touch = CGPoint(x: pet.pos.x + dir * 27 * scale, y: pet.pos.y + 48 * scale)
@@ -743,9 +827,75 @@ func runTests() {
         var ball = Yarn(cat: playing)
         ball.p = CGPoint(x: playing.pos.x + scale * 45, y: playing.pos.y + ball.radius)
         playing.strike(ball.p)
-        playing.update(0.26)
-        ball.update(cat: playing, area: full, dt: 0.01, now: 1)
+        playing.update(0.36)
+        ball.update(cat: playing, area: full, dt: 0.01, now: 1, paw: nil)
+        check(ball.vx < 0, "une patte éloignée ne frappe pas la pelote")
+        ball.update(cat: playing, area: full, dt: 0.01, now: 1.01, paw: ball.p)
         check(ball.vx > 0 && ball.vy > 0, "coup de patte sur la pelote")
+        ball.pickUp(ball.p, at: 2)
+        ball.drag(CGPoint(x: 450, y: 200), at: 2.08)
+        ball.release(at: 2.09)
+        check(ball.vx < 0 && ball.vy > 0 && ball.grip == nil, "lancer par glisser")
+        for i in 0..<500 { ball.update(cat: playing, area: full, dt: 1 / 60, now: Double(i) / 60 + 2.10, paw: nil) }
+        check(ball.vx == 0 && ball.vy == 0 && ball.floorGap < 0.01, "roulement et repos")
+        var lure = Teaser()
+        let fixed = CGPoint(x: 500, y: 500)
+        let hanging = lure.advance(anchor: fixed, cat: playing, paw: nil, now: 1, dt: 1 / 60, area: full)
+        let trailing = lure.advance(
+            anchor: CGPoint(x: 530, y: 500), cat: playing, paw: nil, now: 1.02, dt: 1 / 60, area: full)
+        check(hanging.y < fixed.y && trailing.x > 500 && trailing.x < 530, "inertie de la plume")
+    }
+    var territory = Cat(dock)
+    territory.icons = [ledge]
+    territory.ground = ledge
+    territory.pos = CGPoint(x: ledge.midX, y: ledge.maxY)
+    territory.visits = 1
+    territory.decide()
+    check(territory.action == .sniff, "flairer le nouveau support")
+    territory.update(1.7)
+    check(territory.action == .rub, "frottement de la joue")
+    territory.update(2.2)
+    check(territory.familiar(ledge) && territory.marked.count == 1, "mémoire du rebord")
+    territory.life += 121
+    check(!territory.familiar(ledge), "renouvellement du marquage")
+    for kind in ["plume", "laine"] {
+        for i in 0..<48 {
+            let path = Bundle.main.url(
+                forResource: kind + "-" + String(i), withExtension: "png", subdirectory: "Jouets")
+            check(path != nil, "présence de chaque vue des jouets")
+        }
+    }
+    var motion = Animator()
+    var hits = [Float]()
+    for y: Float in [18, 43, 60] {
+        let m = motion.sample("swat", phase: 0.42, short: true, point: [53, y], rubbing: false, now: 1)!
+        var transforms = matrices(m.pose, true)
+        motion = Animator()
+        m.placePaw(&transforms, short: true, angle: 0.29)
+        let fingertip = transforms[26] * Vector(-0.057, 0.026, 0.405, 1)
+        hits.append(fingertip.y * 112)
+    }
+    print("Cibles à 18, 43 et 60 points, hauteurs de patte", hits)
+    check(hits[2] > hits[1] + 7 && hits[1] > hits[0] + 7, "visée à trois hauteurs")
+    for coat in [Coat.ginger, Coat.maine] {
+        var pet = Cat(dock)
+        var animator = Animator()
+        let toy = CGPoint(x: pet.pos.x + 42, y: pet.pos.y + 15)
+        pet.strike(toy)
+        var nearest = CGFloat.infinity
+        for n in 0..<42 {
+            let frame = pet.frame
+            let motion = animator.sample(
+                frame.0, phase: Float(frame.1), short: !coat.long, point: [42, 15], rubbing: false, now: Double(n) / 60)
+            autoreleasepool {
+                _ = render(frame.0, Float(frame.1), style: coat, motion: motion) { pad in
+                    nearest = min(nearest, hypot(pad.x - 42, pad.y - 15))
+                }
+            }
+            pet.update(1 / 60)
+        }
+        print(coat.title, "distance minimale patte–centre de la pelote", nearest)
+        check(nearest < 15, "contact géométrique de la patte avec la pelote")
     }
     let assets = Bundle.main.resourceURL!.appendingPathComponent("Frames")
     check(Set(Coat.allCases.map(\.id)).count == Coat.allCases.count, "identifiants distincts")

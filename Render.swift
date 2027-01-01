@@ -98,7 +98,7 @@ func crouch(_ bones: inout [Bone], _ f: Float) {
     bones[42].turn(-0.18 * f)
 }
 
-func posture(_ clip:String,_ t:Float,_ shortHair:Bool) -> Posture {
+func posture(_ clip: String, _ t: Float, _ shortHair: Bool) -> Posture {
     var bones: [Bone]
     var pitch: Float = 0.13
     var yaw: Float = shortHair ? -1.02 : -1.15
@@ -202,30 +202,25 @@ func posture(_ clip:String,_ t:Float,_ shortHair:Bool) -> Posture {
         pitch += 0.13 * lick
         yaw -= 0.41 * rub
         bones = blend(neutral, bones, smooth(t * 6) * smooth((1 - t) * 6))
-    case "climb":
-        bones = pose("idle", 0)
-        let wave = 2 * Float.pi * t
-        bones[54].turn(-1.32)
-        bones[42].turn(0.26)
-        bones[47].turn(-0.09 + 0.07 * cos(2 * wave))
-        for i in [4, 9] {
-            let beat = sin(wave + (i == 4 ? 0 : Float.pi))
-            bones[i].turn(-0.17 + 0.54 * beat)
-            bones[i - 1].turn(0.58 - 0.34 * beat)
-            bones[i - 2].turn(-0.78)
-            bones[i - 3].turn(0.14)
+    case "rebound":
+        var state = posture("bound", t, shortHair)
+        let flex = smooth((t - 0.29) / 0.15) * smooth((0.72 - t) / 0.26)
+        let turn = smooth((t - 0.33) / 0.21) * smooth((0.75 - t) / 0.21)
+        state.yaw *= 1 - turn
+        state.tilt -= 0.14 * flex * (1 - turn)
+        state.bones[47].turn(0.24 * flex)
+        state.bones[42].turn(-0.15 * flex)
+        for leg in [14, 20] {
+            state.bones[leg].turn(0.47 * flex)
+            state.bones[leg - 1].turn(-0.93 * flex)
+            state.bones[leg - 2].turn(0.53 * flex)
         }
-        for i in [14, 20] {
-            let beat = sin(wave + 0.8 + (i == 14 ? 0 : Float.pi))
-            bones[i].turn(-0.79 + 0.54 * beat)
-            bones[i - 1].turn(0.19 - 0.31 * beat)
-            bones[i - 2].turn(-0.28 + 0.25 * beat)
-            bones[i - 3].turn(0.61)
+        for hip in [4, 9] {
+            state.bones[hip].turn(-0.44 * flex)
+            state.bones[hip - 1].turn(0.72 * flex)
         }
-        bones[52].turn(0.52 + 0.09 * sin(wave))
-        bones[51].turn(0.17)
-        pitch = 0.79
-        yaw = -0.25
+        state.bones[52].turn(-0.34 * flex)
+        return state
     case "reach":
         let f = smooth(t * 4) * smooth((1 - t) * 4)
         let reach = pose("act-cute", 0.13 + 0.65 * t)
@@ -283,11 +278,17 @@ func posture(_ clip:String,_ t:Float,_ shortHair:Bool) -> Posture {
             bones[52].turn(0.52 * follow)
             bones[50].turn(-0.34 * tip)
         case "arch":
-            bones[46].p.y += 0.028 * follow
-            bones[43].p.y -= 0.025 * tip
-            bones[47].turn(-0.16 * lift)
-            bones[46].turn(0.25 * follow)
-            pitch -= 0.39 * tip
+            bones[46].p.y += 0.012 * follow
+            bones[43].p.y -= 0.011 * tip
+            bones[47].turn(-0.116 * lift)
+            bones[46].turn(0.185 * follow)
+            bones[43].turn(0.048 * tip)
+            for i in [14, 20] {
+                bones[i].turn(0.19 * follow)
+                bones[i - 1].turn(-0.28 * follow)
+                bones[i - 2].turn(0.095 * follow)
+            }
+            pitch -= 0.27 * tip
             bones[52].turn(0.88 * lift)
             bones[51].turn(0.30 * follow)
             bones[50].turn(-0.75 * tip)
@@ -321,23 +322,23 @@ func posture(_ clip:String,_ t:Float,_ shortHair:Bool) -> Posture {
             bones[52].turn(-0.32 * tip)
         }
     case "rub":
-        let f = smooth(t*3.1)*smooth((1-t)*3.1)
-        let nudge = smooth((t-0.18)*4.2)*smooth((1-t)*3.9)
-        let rub = sin(Float.pi*2*(t-0.21))*nudge
-        bones = pose("idle",t)
-        bones[47].turn(0.35*f)
-        bones[42].turn(-0.02*f)
-        bones[52].turn(0.83+0.74*f)
-        bones[51].turn(0.37-0.12*rub)
-        bones[49].turn(-0.49*nudge)
-        for i in [14,20] {
-            bones[i].turn(-0.77*f)
-            bones[i-1].turn(-0.54*f)
-            bones[i-2].turn(-0.18*f)
-            bones[i-3].turn(0.33*f)
+        let f = smooth(t * 3.1) * smooth((1 - t) * 3.1)
+        let nudge = smooth((t - 0.18) * 4.2) * smooth((1 - t) * 3.9)
+        let rub = sin(Float.pi * 2 * (t - 0.21)) * nudge
+        bones = pose("idle", t)
+        bones[47].turn(0.35 * f)
+        bones[42].turn(-0.02 * f)
+        bones[52].turn(0.83 + 0.74 * f)
+        bones[51].turn(0.37 - 0.12 * rub)
+        bones[49].turn(-0.49 * nudge)
+        for i in [14, 20] {
+            bones[i].turn(-0.77 * f)
+            bones[i - 1].turn(-0.54 * f)
+            bones[i - 2].turn(-0.18 * f)
+            bones[i - 3].turn(0.33 * f)
         }
-        pitch += 0.16*f
-        yaw += 0.16*f-0.31*rub
+        pitch += 0.16 * f
+        yaw += 0.16 * f - 0.31 * rub
     case "swat":
         bones = pose("idle", 0.15)
         let stretch = smooth((t - 0.12) * 4.4) * smooth((0.89 - t) * 2.5)
@@ -469,16 +470,16 @@ func posture(_ clip:String,_ t:Float,_ shortHair:Bool) -> Posture {
         bones[52].q = portion.inverse * q
         bones[51].q = portion * bones[51].q
     }
-    var state = Posture(bones:bones,pitch:pitch,yaw:yaw,tilt:clip == "nuzzle" ? -0.24*sin(Float.pi*t) : 0)
-    if clip=="rub" {
-        let f = smooth((t-0.13)*4.6)*smooth((1-t)*4.1)
-        let rub = sin(Float.pi*2*(t-0.2))*f
-        state.offset.y = -(shortHair ? 0.243 : 0.224)*f
-        state.offset.z = -0.060*f+0.026*rub
-        state.tilt = -0.49*f
+    var state = Posture(bones: bones, pitch: pitch, yaw: yaw, tilt: clip == "nuzzle" ? -0.24 * sin(Float.pi * t) : 0)
+    if clip == "rub" {
+        let f = smooth((t - 0.13) * 4.6) * smooth((1 - t) * 4.1)
+        let rub = sin(Float.pi * 2 * (t - 0.2)) * f
+        state.offset.y = -(shortHair ? 0.243 : 0.224) * f
+        state.offset.z = -0.060 * f + 0.026 * rub
+        state.tilt = -0.49 * f
         state.blink = f
     }
-    state.bodyOffset = ["walk","run","sprint","stalk"].contains(clip) ? 9 : 0
+    state.bodyOffset = ["walk", "run", "sprint", "stalk"].contains(clip) ? 9 : 0
     if clip == "loaf" || clip == "settle" {
         let chin: Float = clip == "settle" ? smooth((t - 0.36) / 0.64) : 1
         state.offset.y -= chin * (shortHair ? 0.193 : 0.15)
@@ -487,9 +488,10 @@ func posture(_ clip:String,_ t:Float,_ shortHair:Bool) -> Posture {
     return state
 }
 
-func matrices(_ state:Posture, _ shortHair:Bool) -> [Matrix] {
-    let bones=state.bones
-    let yaw=state.yaw, pitch=state.pitch
+func matrices(_ state: Posture, _ shortHair: Bool) -> [Matrix] {
+    let bones = state.bones
+    let yaw = state.yaw
+    let pitch = state.pitch
     var world = Array(repeating: matrix_identity_float4x4, count: bones.count)
     for (i, node) in joints.enumerated() {
         var local = Matrix(bones[node].q)
@@ -528,12 +530,12 @@ let shader = try! gpu.makeLibrary(
             if(cam.z<0) {
                 // Correct the chest in bind space. Carry the chin forward as the neck turns.
                 float chest = smoothstep(.18,.355,bind.y)*smoothstep(.285,.51,bind.z);
-                float collar = smoothstep(.37,.44,bind.y);
-                bind.z -= chest*mix(.093,.062,collar)*(1.-mask);
-                bind.x *= 1.-.24*smoothstep(.35,.405,bind.y)*(1.-smoothstep(.41,.488,bind.y))*smoothstep(.3,.45,bind.z);
+                float collar = smoothstep(.29,.47,bind.y);
+                bind.z -= chest*mix(.078,.039,collar)*(1.-mask);
+                bind.x *= 1.-.09*smoothstep(.32,.405,bind.y)*(1.-smoothstep(.41,.488,bind.y))*smoothstep(.3,.45,bind.z);
 
                 bind.x *= 1.-.15*chest*(1.-mask);
-                bind.z -= .018*smoothstep(.15,.26,bind.y)*(1.-smoothstep(.26,.35,bind.y))*smoothstep(.31,.41,bind.z);
+                bind.z -= .032*smoothstep(.13,.25,bind.y)*(1.-smoothstep(.31,.422,bind.y))*smoothstep(.28,.432,bind.z);
                 bind.y -= .012*exp(-powr(abs((bind.z-.26)*7.),2.))*smoothstep(.29,.44,bind.y)*(1.-mask);
                 float waist = smoothstep(-.05,.05,bind.z)*(1.-smoothstep(.05,.21,bind.z));
                 bind.y += waist*(1.-smoothstep(.16,.29,bind.y))*.017;
@@ -579,7 +581,7 @@ let shader = try! gpu.makeLibrary(
                 float3 n = float3(v.n);
                 float wave = sin(81.*bind.z+57.*bind.y+9.*sin(bind.y*18.));
                 float3 flow = normalize(groom+(random-.5)*.24+float3(.15*wave,.09*wave,0.));
-                float len = (cam.z<0?.016:.040)*(.41+.74*random.x);
+                float len = (cam.z<0?.013:.040)*(.41+.74*random.x);
                 len *= (.27+.73*smoothstep(.04,.2,bind.y))*(1.-.93*mask);
                 if(coat==10) {
                 bind.x*=.95;
@@ -613,8 +615,13 @@ let shader = try! gpu.makeLibrary(
                 float3 across = normalize(cross(tangent,float3(1.,0.,0.)));
                 float radial = dot(bind.yz-float2(.375,-.09),float2(.846,.533));
                 float3 ring = (bind.x-.010)*normalize(cross(across,tangent))-radial*across;
+                centre += .074*t*t*t*t*tangent;
+                // Keep the cross-section round between the root and the tapered tip.
+                float radius = length(ring);
+                float bodyRadius = (.047-.009*t);
+                ring *= mix(1.,clamp(bodyRadius/max(.001,radius),.68,1.32),.62*smoothstep(.04,.22,t)*(1.-smoothstep(.85,1.,t)));
                 centre += tangent*max(0.,dot(bind.yz-float2(.618,-.475),float2(.533,-.846)));
-                p = mix(p,centre+ring*(.93-.16*t),tail);
+                p = mix(p,centre+ring*(.91-.22*t),tail);
             }
             if(tail>.01 && style[3].x < 1.) {
                 float3 base = (bones[1]*float4(0,.35,-.127,1)).xyz;
@@ -740,8 +747,13 @@ let shader = try! gpu.makeLibrary(
                 float lid = length(iris*float2(68.,96./max(.09,1.-shut)));
                 float3 coat = mix(float3(.59,.47,.33),float3(.91,.57,.29),v.shorthair)*light;
                 if(pattern>0) coat=color;
+                float arch = eye.y+.002+eye.x*eye.x*14.;
+                float eyelid = (1.-smoothstep(.0007,.0025,abs(arch)))*(1.-smoothstep(.012,.017,abs(eye.x)));
+                float closed = smoothstep(.64,.94,shut);
                 color = mix(color,coat,smoothstep(.05,.8,shut)*(1.-smoothstep(.75,1.45,d)));
                 color = mix(color,mix(amber,float3(.14,.08,.04),saturate(smoothstep(.75,.96,lid)+shut)),1.-smoothstep(.91,1.16,lid));
+                color = mix(color,coat,closed*(1.-smoothstep(.8,1.45,d)));
+                color = mix(color,float3(.17,.089,.056),closed*eyelid);
             }
             return float4(saturate(color*1.04-0.024),1);
         }
@@ -763,11 +775,7 @@ struct Geometry {
     let vertices, indices: MTLBuffer
     let albedo: MTLTexture
     init(_ short: Bool) {
-        let prefix = short ? "domestic" : "maine"
         func modelData(_ index: Int, _ ext: String) -> Data {
-            if live && index != 1 {
-                return try! Data(contentsOf: models.appendingPathComponent(prefix + ".compact." + ext))
-            }
             if !short { return block(index) }
             return try! Data(contentsOf: models.appendingPathComponent("domestic." + ext))
         }
@@ -806,27 +814,66 @@ let pass: MTLRenderPassDescriptor = {
     return pass
 }()
 
-func render(_ name: String, _ phase: Float, _ angle: Float = 0.29, style: Coat = baseStyle, motion:Motion?=nil) -> NSBitmapImageRep {
+func render(
+    _ name: String, _ phase: Float, _ angle: Float = 0.29, style: Coat = baseStyle, motion: Motion? = nil,
+    paw: ((CGPoint) -> Void)? = nil
+)
+    -> NSBitmapImageRep
+{
     let shortHair = !style.long
     let mesh = shortHair ? domestic : forest
     let vertices = mesh.vertices
     let indices = mesh.indices
     let albedo = mesh.albedo
-    let state = motion?.pose ?? posture(name,phase,shortHair)
-    var bones = matrices(state,shortHair)
-    motion?.placePaw(&bones,short:shortHair,angle:angle)
-    if ["idle","look","swat","catch","nuzzle","arch","rub","belly"].contains(name) {
-        let single = ["swat","catch","belly"].contains(name)
+    let state = motion?.pose ?? posture(name, phase, shortHair)
+    var bones = matrices(state, shortHair)
+    motion?.placePaw(&bones, short: shortHair, angle: angle)
+    if ["idle", "look", "swat", "catch", "nuzzle", "arch", "rub", "belly"].contains(name) {
+        let single = ["swat", "catch", "belly"].contains(name)
         let weight = name == "nuzzle" || name == "arch" ? Float(0.62) : 1
-        let toe = shortHair ? Vector(0.064,0.025,0.394,1) : Vector(0.057,0.017,0.352,1)
-        for foot in [20,26] {
-            if foot==26 && single { continue }
+        let toe = shortHair ? Vector(0.064, 0.025, 0.394, 1) : Vector(0.057, 0.017, 0.352, 1)
+        for foot in [20, 26] {
+            if foot == 26 && single { continue }
             var tip = toe
-            if foot==26 { tip.x = -toe.x; tip.z += 0.012 }
-            let p = bones[shortHair ? foot : foot+1]*tip
-            let correction = max(-0.083,min(0.063,0.035 - p.y + 0.06*(-p.x*cos(angle)+p.z*sin(angle))))*weight
-            for index in (foot-3)...(foot+1) {
-                bones[index].columns.3.y += correction * smooth(Float(index-foot+4)/4)
+            if foot == 26 {
+                tip.x = -toe.x
+                tip.z += 0.012
+            }
+            let p = bones[shortHair ? foot : foot + 1] * tip
+            let correction =
+                max(-0.083, min(0.063, 0.035 - p.y + 0.06 * (-p.x * cos(angle) + p.z * sin(angle)))) * weight
+            for index in (foot - 3)...(foot + 1) {
+                bones[index].columns.3.y += correction * smooth(Float(index - foot + 4) / 4)
+            }
+        }
+    }
+    let planted =
+        motion != nil
+        && ["focus", "swat", "catch", "reach", "nuzzle", "arch", "recoil", "belly", "flick"].contains(name)
+    if planted {
+        // Lock the loaded pads in camera space. The tail cannot lift the pelvis off the floor.
+        let pads: [(Int, Vector)] =
+            shortHair
+            ? [
+                (5, [0.081, 0.004, -0.072, 1]), (10, [-0.077, 0.009, -0.024, 1]),
+                (20, [0.064, 0.007, 0.385, 1]), (26, [-0.059, 0.009, 0.394, 1]),
+            ]
+            : [
+                (6, [0.078, 0.005, -0.094, 1]), (11, [-0.096, 0.008, -0.023, 1]),
+                (21, [0.059, 0.007, 0.348, 1]), (27, [-0.065, 0.009, 0.366, 1]),
+            ]
+        let cameraUp = Vector(cos(angle) * sin(0.06), cos(0.06), -sin(angle) * sin(0.06), 0)
+        for (i, pad) in pads {
+            let front = i >= 20
+            if front && (name == "reach" || (i >= 26 && ["swat", "catch", "belly", "recoil"].contains(name))) {
+                continue
+            }
+            let ground = simd_dot(bones[i] * pad, cameraUp)
+            let pressure: Float = front && (name == "nuzzle" || name == "arch") ? 0.88 : 1
+            let correction = max(-0.102, min(0.068, 0.003 - ground)) * pressure
+            let toe = shortHair ? i : i - 1
+            for joint in (toe - 3)...(toe + 1) {
+                bones[joint].columns.3.y += correction * smooth(Float(joint - toe + 4) / 4)
             }
         }
     }
@@ -837,9 +884,10 @@ func render(_ name: String, _ phase: Float, _ angle: Float = 0.29, style: Coat =
     enc.setVertexBuffer(vertices, offset: 0, index: 0)
     enc.setVertexBytes(bones, length: bones.count * 64, index: 1)
     let roll = name == "sleep" ? Float(1) : name == "curl" ? smooth(phase) : 0
-    let yaw: Float =
-        name == "climb" ? 0.04 : name == "turn" ? angle + (Float.pi / 2 - angle) * smooth(phase) : angle + roll * 0.79
-    let zoom: Float = name == "climb" ? 572 : 672
+    let pivot = smooth((phase - 0.33) / 0.21) * smooth((0.75 - phase) / 0.21)
+    let rotation = name == "rebound" ? pivot : name == "turn" ? smooth(phase) : 0
+    let yaw = angle + (Float.pi / 2 - angle) * rotation + roll * 0.79
+    let zoom: Float = 672
     var camera = Vector(yaw, 0.06 + roll * 0.09, (shortHair ? -zoom : zoom) / Float(width), zoom / Float(height))
     enc.setVertexBytes(&camera, length: 16, index: 2)
     var floorY: Float = 0.007
@@ -847,11 +895,12 @@ func render(_ name: String, _ phase: Float, _ angle: Float = 0.29, style: Coat =
     if name == "settle" || name == "loaf" { floorY = 0.007 + 0.185 * (name == "loaf" ? 1 : smooth(phase)) }
     if name == "groom" { floorY = 0.008 + 0.209 * smooth(phase * 6) * smooth((1 - phase) * 6) }
     if [
-        "sprint", "bound", "climb", "lift", "held", "launch", "land", "jump", "fall", "run", "reach", "stalk",
+        "sprint", "bound", "rebound", "lift", "held", "launch", "land", "jump", "fall", "run", "reach", "stalk",
         "stretch", "catch", "focus", "belly", "recoil", "arch",
     ].contains(name) {
         floorY = -0.50
     }
+    if planted { floorY = -0.009 }
     enc.setVertexBytes(&floorY, length: 4, index: 4)
     let envelope = smooth(phase * 4.5) * smooth((1 - phase) * 3)
     let blink = max(0, 1 - abs(phase - 0.73) * 24)
@@ -940,10 +989,10 @@ func render(_ name: String, _ phase: Float, _ angle: Float = 0.29, style: Coat =
     }
     precondition(x0 > 0 && y0 > 0 && x1 < width - 1 && y1 < height - 1 && y1 - y0 < 396 && x0 < x1)
     let out = bitmap(576, 432)
-    let body = Float(24)+state.bodyOffset
-    let center = name == "turn" ? smooth(phase) : roll
+    let body = Float(24) + state.bodyOffset
+    let center = rotation + roll
     var dx =
-        name == "climb" ? 415 - x1 : Int(center * Float(288 - (x0 + x1) / 2) - (1 - center) * 1.5 * Float(body + 64))
+        Int(center * Float(288 - (x0 + x1) / 2) - (1 - center) * 1.5 * Float(body + 64))
     var rise = name == "sprint" || name == "run" ? max(0, 507 - y1) : 0
     if live {
         rise = min(rise, 395 - y1 + y0)
@@ -955,6 +1004,15 @@ func render(_ name: String, _ phase: Float, _ angle: Float = 0.29, style: Coat =
     }
     precondition(y1 - y0 + rise < 396)
     precondition(x0 + dx >= 0 && x1 + dx < 576)
+    if let paw, let motion, motion.extent > 0.36 {
+        let tip = shortHair ? Vector(-0.057, 0.026, 0.405, 1) : Vector(-0.065, 0.019, 0.376, 1)
+        let at = bones[shortHair ? 26 : 27] * tip
+        let horizontal = at.x * sin(yaw) + at.z * cos(yaw)
+        let vertical = at.y * cos(camera.y) - (-at.x * cos(yaw) + at.z * sin(yaw)) * sin(camera.y)
+        let x = (Float(96 + dx) + 336 * horizontal) / 3
+        let y = (Float(y1 - 384 + rise) + 336 * (vertical - 0.37)) / 3
+        paw(CGPoint(x: CGFloat(x), y: CGFloat(y)))
+    }
     for y in y0...y1 {
         let dst = out.bitmapData! + ((395 - y1 + y - rise) * 576 + x0 + dx) * 4
         memcpy(dst, data + (y * width + x0) * 4, (x1 - x0 + 1) * 4)
@@ -980,9 +1038,10 @@ func save(_ rep: NSBitmapImageRep, _ path: String) throws {
 }
 var grips = [String: [[Float]]]()
 let clips = [
-    "rub":64, "loaf": 36, "settle": 58, "sprint": 32, "bound": 42, "idle": 40, "walk": 32, "run": 24, "sleep": 20, "jump": 45,
+    "rub": 64, "loaf": 36, "settle": 58, "sprint": 32, "bound": 42, "idle": 40, "walk": 32, "run": 24, "sleep": 20,
+    "jump": 45,
     "launch": 18, "land": 20, "fall": 30, "swat": 30,
-    "climb": 36, "held": 48, "lift": 18, "focus": 34, "stalk": 42, "reach": 54, "catch": 28, "sniff": 44,
+    "rebound": 43, "held": 48, "lift": 18, "focus": 34, "stalk": 42, "reach": 54, "catch": 28, "sniff": 44,
     "stretch": 58, "arch": 38, "nuzzle": 40, "recoil": 24, "flick": 28, "belly": 32,
     "groom": 138, "look": 24, "curl": 50, "turn": 16,
 ]
@@ -990,16 +1049,24 @@ let clips = [
     @main struct Bake {
         static func main() throws {
             if CommandLine.arguments.contains("--poses") {
-                for style in [Coat.ginger,Coat.maine] {
-                    for clip in ["idle","nuzzle","reach","swat","walk","rub","loaf","jump","look","turn","arch","groom"] {
-                        if clip=="rub" {
+                for style in [Coat.ginger, Coat.maine] {
+                    for clip in [
+                        "idle", "nuzzle", "reach", "swat", "walk", "rub", "loaf", "jump", "look", "turn", "arch",
+                        "groom",
+                    ] {
+                        if clip == "rub" {
                             for n in 2...8 {
-                                try save(render(clip,Float(n)/10,style:style),"work/"+style.body+"-rub"+String(n)+".png")
+                                try save(
+                                    render(clip, Float(n) / 10, style: style),
+                                    "work/" + style.body + "-rub" + String(n) + ".png")
                             }
                         }
-                        var animator=Animator()
-                        let rep = render(clip,0.44,style:style,motion:animator.sample(clip,phase:0.44,short:!style.long,point:[53,46],rubbing:true,now:2.4))
-                        try save(rep,"work/"+style.body+"-"+clip+".png")
+                        var animator = Animator()
+                        let rep = render(
+                            clip, 0.44, style: style,
+                            motion: animator.sample(
+                                clip, phase: 0.44, short: !style.long, point: [53, 46], rubbing: true, now: 2.4))
+                        try save(rep, "work/" + style.body + "-" + clip + ".png")
                     }
                 }
                 return
@@ -1020,7 +1087,7 @@ let clips = [
                 let count = clips[name]!
                 for i in 0..<count {
                     try autoreleasepool {
-                        let cyclic = ["loaf", "sprint", "idle", "sleep", "walk", "stalk", "run", "held", "climb"]
+                        let cyclic = ["loaf", "sprint", "idle", "sleep", "walk", "stalk", "run", "held"]
                             .contains(name)
                         let t = Float(i) / Float(cyclic ? count : count - 1)
                         let rep = render(name, t)

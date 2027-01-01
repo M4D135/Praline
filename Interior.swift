@@ -35,8 +35,8 @@ final class Interior {
     private var pid: pid_t?
     private var front: CGRect?
     private(set) var surfaces: [CGRect] = []
-    var enabled = !UserDefaults.standard.bool(forKey: "SansIntérieur") {
-        didSet { UserDefaults.standard.set(!enabled, forKey: "SansIntérieur") }
+    var enabled = UserDefaults.standard.bool(forKey: "ExplorerÉléments") {
+        didSet { UserDefaults.standard.set(enabled, forKey: "ExplorerÉléments") }
     }
 
     func request() {

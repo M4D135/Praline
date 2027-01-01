@@ -78,8 +78,10 @@ struct Controls: View {
                 Divider()
                 Toggle("Sauter sur les icônes du Bureau", isOn: $icons).frame(maxWidth: .infinity, alignment: .leading)
                     .onChange(of: icons) { _, value in owner.setIcons(value) }
-                Toggle("Grimper sur les fenêtres", isOn: $windows).frame(maxWidth: .infinity, alignment: .leading)
-                    .onChange(of: windows) { _, value in owner.windowsEnabled = value }
+                Toggle("Sauter sur les rebords des fenêtres", isOn: $windows).frame(
+                    maxWidth: .infinity, alignment: .leading
+                )
+                .onChange(of: windows) { _, value in owner.windowsEnabled = value }
                 Toggle("Explorer les éléments des apps", isOn: $inside).disabled(!windows).onChange(of: inside) {
                     _, value in
                     owner.interior.enabled = value
@@ -93,7 +95,7 @@ struct Controls: View {
                     ForEach(Toy.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented).onChange(of: toy) { _, value in owner.toy = value }
                 Label(
-                    "Deux allers-retours pour l’appeler. Clique ou caresse à l’horizontale. Glisse vers le haut pour le porter.",
+                    "Deux allers-retours pour l’appeler. Glisse pour le caresser. Pour le porter, maintiens le clic une demi-seconde sans bouger, puis monte.",
                     systemImage: "cursorarrow.motionlines"
                 )
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -209,6 +211,59 @@ struct CallGesture {
 }
 
 final class ToyView: NSView {
+    weak var owner: PralineController?
+    var string = CGPoint.zero
+    var beam = CGPoint.zero
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) {
+        owner?.moveBall(NSEvent.mouseLocation, at: event.timestamp, phase: event.type)
+    }
+    override func mouseDragged(with event: NSEvent) {
+        owner?.moveBall(NSEvent.mouseLocation, at: event.timestamp, phase: event.type)
+    }
+    override func mouseUp(with event: NSEvent) {
+        owner?.moveBall(NSEvent.mouseLocation, at: event.timestamp, phase: event.type)
+    }
+    func reset() {
+        sway = 0
+        speed = 0
+        wing = 0
+        beam = .zero
+        yarn = nil
+    }
+    func lightTrail(from start: CGPoint, to end: CGPoint, dt: Double) {
+        let amount = 1 - exp(-dt * 37)
+        let x = start.x - end.x
+        let y = start.y - end.y
+        let ratio = min(1, 47 / max(1, hypot(x, y)))
+        beam.x += (x * ratio - beam.x) * amount
+        beam.y += (y * ratio - beam.y) * amount
+    }
+    private let images = NSCache<NSString, NSImage>()
+    private var sway: CGFloat = 0
+    private var speed: CGFloat = 0
+    var wing: CGFloat = 0
+    var toyScale: CGFloat = 1
+
+    func flutter(delta: CGFloat, dt: CGFloat, now: TimeInterval) {
+        let drag = clampValue(delta / max(0.001, dt) / 700, -1, 1)
+        let h = min(dt, 0.04)
+        speed += ((drag - sway) * 105 - speed * 14) * h
+        sway += speed * h
+        wing = 0.49 * sin(now * 5.7) + sway * 1.6
+    }
+    func prop(_ name: String, _ angle: CGFloat, _ radius: CGFloat) {
+        let i = Int(48 * normPhase(angle / (2 * CGFloat.pi))) % 48
+        let key = name + "-" + String(i)
+        var image = images.object(forKey: key as NSString)
+        if image == nil, let url = Bundle.main.url(forResource: key, withExtension: "png", subdirectory: "Jouets"),
+            let loaded = NSImage(contentsOf: url)
+        {
+            images.setObject(loaded, forKey: key as NSString)
+            image = loaded
+        }
+        image?.draw(in: CGRect(x: 72 - radius, y: 72 - radius, width: radius * 2, height: radius * 2))
+    }
     var yarn: Yarn?
     var toy = Toy.none
     var pulse: CGFloat = 1
@@ -225,19 +280,71 @@ final class ToyView: NSView {
             ring.lineWidth = 3
             ring.stroke()
         }
-        if toy == .yarn, let ctx = NSGraphicsContext.current?.cgContext {
-            yarn?.draw(ctx)
+        if toy == .yarn, let ball = yarn {
+            let r = ball.radius
+            let tail = NSBezierPath()
+            let side: CGFloat = ball.trail
+            if ball.floorGap < r && ball.grip == nil {
+                let shadow = NSGradient(
+                    starting: NSColor.black.withAlphaComponent(0.35 * (1 - ball.floorGap / r)), ending: .clear)!
+                shadow.draw(
+                    in: NSRect(x: 72 - r * 1.35, y: 72 - r * 1.19 - ball.floorGap, width: r * 2.7, height: r * 0.36),
+                    relativeCenterPosition: .zero)
+            }
+            tail.move(to: CGPoint(x: 72 - side * r * 0.42, y: 72 - r * 0.5))
+            tail.curve(
+                to: CGPoint(x: 72 + (side * 1.8 - 0.98) * r, y: 72 - r * (0.83 + 0.38 * ball.swing)),
+                controlPoint1: CGPoint(x: 72 + side * r, y: 72 - r * 1.45),
+                controlPoint2: CGPoint(x: 72 + side * r * 2, y: 72 - r * (0.6 + 0.25 * sin(ball.angle))))
+            tail.lineWidth = max(1, r * 0.12)
+            tail.lineCapStyle = .round
+            NSColor(calibratedRed: 0.73, green: 0.12, blue: 0.24, alpha: 1).setStroke()
+            tail.stroke()
+            NSGraphicsContext.saveGraphicsState()
+            if let g = NSGraphicsContext.current?.cgContext {
+                g.translateBy(x: 72, y: 72 - r * ball.compression)
+                g.scaleBy(x: 1 + ball.compression * 0.57, y: 1 - ball.compression)
+                g.translateBy(x: -72, y: -72)
+            }
+            prop("laine", ball.angle, r * 1.10)
+            NSGraphicsContext.restoreGraphicsState()
         } else if toy == .laser {
-            let glow = NSGradient(colors: [.white, .systemRed, .systemRed.withAlphaComponent(0)])!
-            glow.draw(in: NSRect(x: 62, y: 62, width: 20, height: 20), relativeCenterPosition: .zero)
-            NSColor.red.setFill()
-            NSBezierPath(ovalIn: NSRect(x: 69, y: 69, width: 6, height: 6)).fill()
+            if hypot(beam.x, beam.y) > 1 {
+                for i in 1...8 {
+                    let k = CGFloat(i) / 8
+                    NSColor.systemRed.withAlphaComponent(0.28 * (1 - k)).setFill()
+                    let radius = 3.2 - 2.6 * k
+                    NSBezierPath(
+                        ovalIn: CGRect(
+                            x: 72 + k * beam.x - radius, y: 72 + k * beam.y - radius, width: radius * 2,
+                            height: radius * 2)
+                    ).fill()
+                }
+            }
+            let glow = NSGradient(colors: [
+                .white, .systemRed, NSColor.systemRed.withAlphaComponent(0.32), NSColor.systemRed.withAlphaComponent(0),
+            ])!
+            glow.draw(in: NSRect(x: 61, y: 61, width: 22, height: 22), relativeCenterPosition: .zero)
+            NSColor.white.setFill()
+            NSBezierPath(ovalIn: NSRect(x: 70.5, y: 70.5, width: 3, height: 3)).fill()
         } else if toy == .feather {
-            let feather =
-                NSImage(systemSymbolName: "feather.fill", accessibilityDescription: nil)
-                ?? NSImage(systemSymbolName: "leaf.fill", accessibilityDescription: nil)
-            let config = NSImage.SymbolConfiguration(paletteColors: [.systemPink, .systemOrange])
-            feather?.withSymbolConfiguration(config)?.draw(in: NSRect(x: 51, y: 51, width: 31, height: 31))
+            let r = max(17, 21 * toyScale)
+            let tilt = -0.39 + 0.32 * sin(wing)
+            let foot = CGPoint(x: 72 + sin(tilt) * r * 0.875, y: 72 - cos(tilt) * r * 0.875)
+            let cord = NSBezierPath()
+            cord.move(to: CGPoint(x: 72 + string.x, y: 72 + string.y))
+            cord.curve(
+                to: foot, controlPoint1: CGPoint(x: 72 + string.x * 0.72, y: 72 + string.y * 0.62),
+                controlPoint2: CGPoint(x: foot.x - 4 * sway, y: foot.y + 8))
+            cord.lineWidth = 1.5
+            NSColor.white.withAlphaComponent(0.64).setStroke()
+            cord.stroke()
+            cord.lineWidth = 0.85
+            NSColor(calibratedRed: 0.14, green: 0.29, blue: 0.34, alpha: 0.91).setStroke()
+            cord.stroke()
+            prop("plume", wing, r)
+            NSColor(calibratedRed: 0.9, green: 0.59, blue: 0.2, alpha: 1).setFill()
+            NSBezierPath(ovalIn: CGRect(x: foot.x - 2.2, y: foot.y - 2.2, width: 4.4, height: 4.4)).fill()
         }
     }
 }

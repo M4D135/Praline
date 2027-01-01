@@ -28,7 +28,7 @@ func approachSpeed(_ cur: CGFloat, _ target: CGFloat, _ dt: CGFloat, _ accel: CG
 
 enum Action: String {
     case idle, walk, run, turn, jump, held, groom, curl, sleep, wake, look, land, swat
-    case rub, focus, stalk, reachUp, catchLow, stretch, sniff, nuzzle, arch, belly, flick, recoil, climb
+    case rub, focus, stalk, reachUp, catchLow, stretch, sniff, nuzzle, arch, belly, flick, recoil, rebound
 }
 
 struct Cat {
@@ -37,8 +37,8 @@ struct Cat {
     var playfulness: CGFloat = 1
     var stimulation: CGFloat = 0
     var trust: CGFloat = 0.3
-    var canClimb = false
-    var wall: CGFloat?
+    var fullWidthFloor = false
+    var nextBounce: CGFloat = 26
     var lastPerch: CGRect?
     var hunt: CGPoint?
     var wasReaching = false
@@ -68,15 +68,16 @@ struct Cat {
     var attention: CGFloat = 0
     var rest = false
     var visits = 0
-    var life:CGFloat = 0
-    var energy:CGFloat = 0.94
-    var marked = [(edge:CGRect, time:CGFloat)]()
+    var life: CGFloat = 0
+    var energy: CGFloat = 0.94
+    var marked = [(edge: CGRect, time: CGFloat)]()
     var inspecting: CGRect?
-    var nextMark:CGFloat = 0
-    var nextClimb:CGFloat = 0
+    var nextMark: CGFloat = 0
 
-    func familiar(_ edge:CGRect) -> Bool {
-        marked.contains { abs($0.edge.midX-edge.midX)<36 && abs($0.edge.maxY-edge.maxY)<19 && life-$0.time<118 }
+    func familiar(_ edge: CGRect) -> Bool {
+        marked.contains {
+            abs($0.edge.midX - edge.midX) < 36 && abs($0.edge.maxY - edge.maxY) < 19 && life - $0.time < 118
+        }
     }
     var pending: CGRect?
     var call: CGPoint?
@@ -100,7 +101,7 @@ struct Cat {
     }
 
     var onFeet: Bool {
-        ![.held, .climb, .jump, .land].contains(action)
+        ![.held, .rebound, .jump, .land].contains(action)
     }
 
     mutating func clearPlans() {
@@ -108,7 +109,6 @@ struct Cat {
         pending = nil
         approach = nil
         call = nil
-        wall = nil
         hunt = nil
         wasReaching = false
         rest = false
@@ -206,10 +206,17 @@ struct Cat {
     }
 
     mutating func reach(_ surface: CGRect) {
+        guard reachable(surface) else {
+            pending = nil
+            approach = nil
+            begin(.look, for: 0.85)
+            return
+        }
         let x = safeX(pos.x, on: surface)
         let stride = abs(x - pos.x)
-        let runway = safeX(x + (pos.x < x ? -118 : 118) * scale, on: ground)
-        if stride > 300 * scale && abs(runway - pos.x) > 8 && abs(runway - x) < stride {
+        let runway = safeX(x + (pos.x < x ? -104 : 104) * scale, on: ground)
+        let limit = 365 * scale - max(0, surface.maxY - pos.y) * 0.46
+        if stride > min(218 * scale, limit) && abs(runway - pos.x) > 6 && abs(runway - x) < stride {
             pending = surface
             walk(to: runway, run: true)
         } else {
@@ -218,7 +225,7 @@ struct Cat {
             let aim =
                 approach.map { $0.x - ($0.x < pos.x ? -1 : 1) * 43 * scale }
                 ?? (x + side * min(110 * scale, surface.width / 3))
-            leap(to: surface, x: aim)
+            leap(to: surface, x: clampValue(aim, pos.x - limit, pos.x + limit))
         }
     }
 
@@ -244,9 +251,10 @@ struct Cat {
         let dy = (p.y - pos.y) / scale
         let landing = safeX(p.x - dir * 42 * scale, on: ground)
         let gap = abs(landing - pos.x) / scale
-        if abs(dx) <= 87 * scale && dy < 117 && dy > -12 {
+        let radius: CGFloat = dy < 27 ? 55 : dy < 78 ? 63 : 50
+        if abs(dx) <= radius * scale && dy < 117 && dy > -12 {
             strike(p)
-        } else if gap > 53 && abs(dx) > 84 * scale {
+        } else if gap > 8 && abs(dx) > radius * scale {
             approach = p
             if gap < 155 {
                 target.x = landing
@@ -260,7 +268,7 @@ struct Cat {
             begin(.reachUp, for: 1.14)
         } else {
             let closest =
-                ([floor] + icons).min { a, b in
+                ([ground, floor] + icons.filter { reachable($0) }).min { a, b in
                     hypot(safeX(p.x, on: a) - p.x, a.maxY + 50 * scale - p.y)
                         < hypot(safeX(p.x, on: b) - p.x, b.maxY + 50 * scale - p.y)
                 } ?? floor
@@ -275,8 +283,12 @@ struct Cat {
                 flight = max(0.39, sqrt(8 * height / gravityValue))
                 apexPhase = 0.5
                 if action == .jump { duration = flight + preparation }
-            } else {
+            } else if abs(dx) <= 86 * scale && dy > -14 && dy < 117 {
                 strike(p)
+            } else {
+                approach = nil
+                attention = clampValue(dy / 120, 0, 1)
+                begin(.look, for: 0.93)
             }
             wasReaching = false
         }
@@ -296,31 +308,33 @@ struct Cat {
         }
     }
 
-    mutating func climbWall() {
-        guard canClimb, let wall, ground == floor else {
-            self.wall = nil
-            begin(.idle, for: 0.35)
-            return
-        }
-        if abs(pos.x - wall) > 65 * scale {
-            walk(to: wall, run: true)
-            return
-        }
-        dir = wall < floor.midX ? -1 : 1
-        pos.x = wall - dir * 42 * scale
+    // One bank during a sprint. The edge is an impact point, never a support.
+    mutating func bounce() {
+        let edge = dir < 0 ? floor.minX : floor.maxX
+        guard fullWidthFloor, ground == floor, floor.width > 440 * scale,
+            ceiling - pos.y > 223 * scale, life >= nextBounce,
+            action == .run, speed > 185 * scale, pending == nil, approach == nil,
+            (edge - pos.x) * dir > 128 * scale, (edge - pos.x) * dir <= 151 * scale
+        else { return }
+        nextBounce = life + CGFloat.random(in: 52...110)
         start = pos
-        let space = max(0, ceiling - pos.y - 138 * scale)
-        target = CGPoint(x: pos.x, y: pos.y + min(space, CGFloat.random(in: 255...545) * scale))
-        begin(.climb, for: max(0.4, (target.y - start.y) / (163 * scale)))
+        target = CGPoint(x: edge - dir * 222 * scale, y: floor.maxY)
+        height = 87 * scale
+        flight = sqrt(8 * height / gravityValue)
+        begin(.rebound, for: flight + 0.13)
+    }
+
+    // Only jump between real supports. Walk to the nearest take-off point first.
+    func reachable(_ r: CGRect) -> Bool {
+        let dy = (r.maxY - ground.maxY) / scale
+        let gap = abs(safeX(safeX(pos.x, on: r), on: ground) - safeX(pos.x, on: r)) / scale
+        return r.maxY >= floor.maxY && r.maxY + 85 * scale <= ceiling && dy <= 302
+            && gap <= 365 - max(0, dy) * 0.46
     }
 
     mutating func decide() {
         if let point = call {
             respond(to: point)
-            return
-        }
-        if wall != nil {
-            climbWall()
             return
         }
         if let p = pending, icons.contains(p) {
@@ -347,12 +361,12 @@ struct Cat {
             begin(.groom, for: 5.7)
             return
         }
-        if ground != floor, life>=nextMark, !familiar(ground), visits>1, ground.width>62*scale {
+        if ground != floor, life >= nextMark, !familiar(ground), visits > 1, ground.width > 62 * scale {
             inspecting = ground
-            begin(.sniff,for:CGFloat.random(in:1.04...1.57))
+            begin(.sniff, for: CGFloat.random(in: 1.04...1.57))
             return
         }
-        let nearby = icons.filter { $0 != ground && $0.maxY > floor.maxY + 15 }
+        let nearby = icons.filter { $0 != ground && $0.maxY > floor.maxY + 15 && reachable($0) }
         func score(_ r: CGRect) -> CGFloat {
             let dx = abs(safeX(pos.x, on: r) - pos.x)
             let dy = r.maxY - pos.y
@@ -360,37 +374,33 @@ struct Cat {
         }
         let choices = nearby.sorted { score($0) < score($1) }
         let fresh = choices.filter { $0 != lastPerch && $0.maxY > pos.y + 26 && $0.maxY - pos.y < 365 * scale }
-        let impulse = CGFloat.random(in:0...1)
+        let impulse = CGFloat.random(in: 0...1)
         if ground != floor {
-            if energy < 0.27 || (energy < 0.56 && impulse<0.09) {
-                begin(.groom,for:CGFloat.random(in:4.7...5.8))
+            if energy < 0.27 || (energy < 0.56 && impulse < 0.09) {
+                begin(.groom, for: CGFloat.random(in: 4.7...5.8))
             } else if let other = fresh.first, impulse < 0.68 {
                 reach(other)
-            } else if ground.width>145*scale && impulse < (choices.isEmpty ? 0.62 : 0.39) {
-                let sign:CGFloat = pos.x>ground.midX ? -1 : 1
-                let length = min(ground.width-80*scale,CGFloat.random(in:110...362)*scale)
-                walk(to:pos.x+sign*length,run:length>290*scale && impulse<0.21)
-            } else if let next = choices.prefix(3).randomElement(), impulse<0.76 && next != lastPerch {
+            } else if ground.width > 145 * scale && impulse < (choices.isEmpty ? 0.62 : 0.39) {
+                let sign: CGFloat = pos.x > ground.midX ? -1 : 1
+                let length = min(ground.width - 80 * scale, CGFloat.random(in: 110...362) * scale)
+                walk(to: pos.x + sign * length, run: length > 290 * scale && impulse < 0.21)
+            } else if let next = choices.prefix(3).randomElement(), impulse < 0.76 && next != lastPerch {
                 reach(next)
-            } else if impulse>0.86 {
-                begin(Bool.random() ? .stretch : .sniff, for:CGFloat.random(in:1.65...2.46))
+            } else if impulse > 0.86 {
+                begin(Bool.random() ? .stretch : .sniff, for: CGFloat.random(in: 1.65...2.46))
             } else {
-                let edge = pos.x + dir*CGFloat.random(in:110...214)*scale
-                leap(to:floor,x:edge)
+                let edge = pos.x + dir * CGFloat.random(in: 110...214) * scale
+                leap(to: floor, x: edge)
             }
-        } else if canClimb && life>=nextClimb && ceiling-floor.maxY>288*scale
-            && (choices.isEmpty || (visits>1 && impulse<0.31)) {
-            let edge = pos.x<floor.midX ? floor.minX : floor.maxX
-            wall = edge
-            nextClimb = life+CGFloat.random(in:14...25)
-            walk(to:edge,run:true)
-        } else if let next = fresh.first ?? choices.first, visits==1 || impulse<0.81 {
+        } else if let next = fresh.first ?? choices.first, visits == 1 || impulse < 0.81 {
             reach(next)
-        } else if energy<0.28 {
-            begin(.groom,for:5.7)
+        } else if visits > 1 && energy > 0.40 && impulse > 0.82 {
+            begin(variety % 2 == 0 ? .sniff : .stretch, for: CGFloat.random(in: 1.75...2.7))
+        } else if energy < 0.28 {
+            begin(.groom, for: 5.7)
         } else {
-            let sign: CGFloat = pos.x>floor.midX ? -1 : 1
-            walk(to:pos.x+sign*CGFloat.random(in:120...430)*scale,run:impulse<0.56)
+            let sign: CGFloat = pos.x > floor.midX ? -1 : 1
+            walk(to: pos.x + sign * CGFloat.random(in: 120...430) * scale, run: impulse < 0.56)
         }
     }
 
@@ -398,10 +408,10 @@ struct Cat {
         elapsed += dt
         life += dt
         switch action {
-        case .sleep: energy=min(1,energy+dt*0.16)
-        case .run,.jump,.climb: energy=max(0,energy-dt*0.032)
-        case .walk,.stalk,.swat,.catchLow,.reachUp: energy=max(0,energy-dt*0.014)
-        default: energy=max(0,energy-dt*0.003)
+        case .sleep: energy = min(1, energy + dt * 0.16)
+        case .run, .jump, .rebound: energy = max(0, energy - dt * 0.032)
+        case .walk, .stalk, .swat, .catchLow, .reachUp: energy = max(0, energy - dt * 0.014)
+        default: energy = max(0, energy - dt * 0.003)
         }
         stimulation = max(0, stimulation - dt * 0.062)
         switch action {
@@ -414,20 +424,24 @@ struct Cat {
         case .reachUp, .catchLow, .swat:
             if elapsed >= duration { begin(.idle, for: approach == nil ? 0.95 : 0.18) }
         case .sniff:
-            if elapsed>=duration {
-                if inspecting == ground && call == nil { begin(.rub,for:CGFloat.random(in:1.54...2.06)) }
-                else { inspecting=nil; begin(.idle,for:0.36) }
+            if elapsed >= duration {
+                if inspecting == ground && call == nil {
+                    begin(.rub, for: CGFloat.random(in: 1.54...2.06))
+                } else {
+                    inspecting = nil
+                    begin(.idle, for: 0.36)
+                }
             }
         case .rub:
-            if elapsed>=duration {
+            if elapsed >= duration {
                 if inspecting == ground {
-                    marked.removeAll { life-$0.time>118 || $0.edge==ground }
-                    marked.append((ground,life))
-                    if marked.count>16 { marked.removeFirst() }
-                    nextMark=life+CGFloat.random(in:12...23)
+                    marked.removeAll { life - $0.time > 118 || $0.edge == ground }
+                    marked.append((ground, life))
+                    if marked.count > 16 { marked.removeFirst() }
+                    nextMark = life + CGFloat.random(in: 12...23)
                 }
-                inspecting=nil
-                begin(.idle,for:0.44)
+                inspecting = nil
+                begin(.idle, for: 0.44)
             }
         case .flick, .nuzzle, .arch, .belly, .stretch:
             if elapsed >= duration { begin(.idle, for: 0.56) }
@@ -439,18 +453,26 @@ struct Cat {
                     begin(.flick, for: 1.13)
                 }
             }
-        case .climb:
-            let f = min(1, elapsed / duration)
-            let eased = f * f * (3 - 2 * f)
-            pos.y = start.y + (target.y - start.y) * (0.65 * f + 0.35 * eased)
-            if f >= 1 || !canClimb {
-                wall = nil
-                dir = -dir
-                let landing =
-                    icons.filter { $0.maxY < pos.y + 95 * scale && abs(safeX(pos.x, on: $0) - pos.x) < 320 * scale }.max
-                { $0.maxY < $1.maxY } ?? floor
-                leap(to: landing, x: pos.x + dir * 196 * scale)
-                duration = flight
+        case .rebound:
+            let f = clampValue(1 - (duration - elapsed) / flight, 0, 1)
+            let edge = dir < 0 ? floor.minX : floor.maxX
+            let hit = edge - dir * 60 * scale
+            let takeoff = start.x + dir * 29 * scale
+            if !fullWidthFloor || floor != ground {
+                drop()
+            } else if elapsed < 0.13 {
+                pos.x = start.x + (takeoff - start.x) * elapsed / 0.13
+            } else {
+                // Impulse reverses horizontal velocity once. Gravity continues throughout.
+                let approach = min(1, f / 0.33)
+                let away = max(0, (f - 0.33) / 0.67)
+                pos.x = takeoff + (hit - takeoff) * approach + (target.x - hit) * away
+                pos.y = start.y + 4 * height * f * (1 - f)
+                if f >= 1 {
+                    dir = -dir
+                    pos = target
+                    begin(.land, for: 0.32)
+                }
             }
         case .walk, .run, .stalk:
             let delta = target.x - pos.x
@@ -460,8 +482,11 @@ struct Cat {
             let step = min(abs(delta), speed * dt)
             pos.x += delta < 0 ? -step : step
             distance += step
-            if abs(delta) < step + 0.4 {
-                begin(.idle, for: pending == nil && approach == nil && wall == nil ? 0.87 / activity : 0.08)
+            if action == .run && abs(target.x - (dir < 0 ? floor.minX : floor.maxX)) < 90 * scale {
+                bounce()
+            }
+            if action != .rebound && abs(delta) < step + 0.4 {
+                begin(.idle, for: pending == nil && approach == nil ? 0.87 / activity : 0.08)
             }
         case .turn:
             if elapsed >= duration {
@@ -527,7 +552,10 @@ struct Cat {
     var frame: (String, CGFloat, CGFloat) {
         let t = clampValue(elapsed / max(0.001, duration), 0, 1)
         switch action {
-        case .climb: return ("climb", normPhase((pos.y - start.y) / (68 * scale)), dir)
+        case .rebound:
+            if elapsed < 0.13 { return ("launch", elapsed / 0.13, dir) }
+            let f = clampValue((elapsed - 0.13) / flight, 0, 1)
+            return ("rebound", f, f < 0.54 ? dir : -dir)
         case .reachUp: return ("reach", t, dir)
         case .catchLow: return ("catch", t, dir)
         case .rub, .focus, .stretch, .sniff, .nuzzle, .arch, .flick, .recoil, .belly: return (action.rawValue, t, dir)

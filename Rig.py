@@ -60,33 +60,23 @@ weights = np.take_along_axis(weights,ix,axis=1)
 weights /= weights.sum(axis=1,keepdims=True)
 from Sculpt import sculpt
 (work / 'domestic.jpg').write_bytes(block(1))
-p,normals = sculpt(p,normals,block(4),verts[:,6:],work / 'domestic.jpg')
+# Two overlapping sliver faces on the nape of the pinned GLB duplicate a closed patch.
+# Discard them before Blender smoothing. The source digest is verified in prepare.sh.
+faces = np.frombuffer(block(4),dtype="<u4").reshape(-1,3)
+faces = np.delete(faces,[720427,720428],axis=0)
+p,normals = sculpt(p,normals,faces,verts[:,6:],work / 'domestic.jpg')
+
+# UV duplicates must still coincide after the sculpt. Each undirected edge needs two faces.
+_, shared = np.unique(p.astype('f4'),axis=0,return_inverse=True)
+tri = shared[faces]
+edges = np.sort(np.concatenate([tri[:,[0,1]], tri[:,[1,2]], tri[:,[2,0]]]),axis=1)
+_,counts = np.unique(edges,axis=0,return_counts=True)
+print(len(faces),"triangles,",np.count_nonzero(counts==1),"arêtes ouvertes,",np.count_nonzero(counts>2),"arêtes non-manifold")
+assert np.all(counts==2), "Raccord du pelage ouvert ou face en double"
 out = np.empty(len(p),dtype=[('vert','f4',8),('ids','u1',4),('weights','f4',4)])
 out['vert'] = np.hstack([p,normals,verts[:,6:]])
 out['ids'] = ix
 out['weights'] = weights
 assert out.itemsize == 52 and np.isfinite(weights).all()
 out.tofile(work / 'domestic.verts')
-(work / 'domestic.indices').write_bytes(block(4))
-
-# Vertex clustering for live previews. Preserve UV seams and the denser face mesh.
-def live(prefix, vertex, index):
-    buf = np.frombuffer(vertex,dtype=out.dtype)
-    tris = np.frombuffer(index,dtype="u4").reshape(-1,3)
-    xyz = buf["vert"][:,:3]
-    face = (xyz[:,1]>.415)&(xyz[:,2]>.258)
-    point = np.rint(xyz/np.where(face[:,None],.0025,.0044)).astype("i8")
-    uv = (buf["vert"][:,6:]*20).astype("i8")
-    key = ((point[:,0]*2048 + point[:,1])*2048 + point[:,2])*2048 + uv[:,0]*32 + uv[:,1]
-    _,first,remap = np.unique(key,return_index=True,return_inverse=True)
-    t = remap[tris]
-    t = t[(t[:,0]!=t[:,1])&(t[:,1]!=t[:,2])&(t[:,0]!=t[:,2])]
-    buf[first].tofile(work/(prefix+".compact.verts"))
-    t.astype("u4").tofile(work/(prefix+".compact.indices"))
-    print(prefix,len(first),"points",len(t),"triangles")
-live("domestic",out,block(4))
-with (work / "cat.glb").open("rb") as model:
-    scene = json.loads(model.read(struct.unpack("5I",model.read(20))[3]))
-    model.read(8)
-    binary = model.read()
-live("maine",block(3),block(4))
+faces.tofile(work / 'domestic.indices')

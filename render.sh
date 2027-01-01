@@ -7,3 +7,6 @@ swiftc -D BAKE -O -import-objc-header Ferro.h Render.swift Breeds.swift Motion.s
 .build/render --album
 .build/render
 .build/render --roux
+mkdir -p Jouets
+swiftc -parse-as-library -O -import-objc-header Ferro.h Accessories.swift .build/ferro/debug/libferro_rendu.a -o .build/props
+.build/props

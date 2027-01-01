@@ -7,14 +7,16 @@ Un chat de bureau pour macOS 14 ou plus récent sur Mac Apple Silicon. Il explor
 ## Prise en main
 
 - **L’appeler** — fais deux allers-retours horizontaux rapides avec le pointeur. Praline observe, approche et tente d’attraper la cible. Un passage près de ses pattes peut aussi déclencher une réaction spontanée.
-- **Le caresser** — clique sur la tête, le dos, le ventre ou la queue, ou glisse doucement à l’horizontale. Les caresses répétées modifient sa tolérance. Il peut fermer les yeux, se frotter, s’arquer, agiter la queue, feuler et prendre ses distances.
-- **Le porter** — maintiens le clic et déplace la souris vers le haut. La prise du personnage s’ancre à la nuque. Relâche au-dessus d’un appui pour le reposer.
-- **Le laisser jouer** — choisis le laser, la plume ou la pelote. La pelote roule, rebondit et repart sous les coups de patte. Le réglage « Aucun » laisse le chat libre. « Pause » suspend ses déplacements. Le son possède son propre interrupteur.
+- **Le caresser** — clique sur la tête, le dos, le ventre ou la queue, ou glisse doucement dans la direction de ton choix. Une fois la caresse amorcée, le geste continue jusqu’au relâchement, même au cou. Les caresses répétées modifient sa tolérance. Il peut fermer les yeux, se frotter, s’arquer, agiter la queue, feuler et prendre ses distances.
+- **Le porter** — maintiens le clic sans bouger environ une demi-seconde, puis déplace la souris vers le haut. La prise du personnage s’ancre à la nuque. Relâche au-dessus d’un appui pour le reposer.
+- **Le laisser jouer** — choisis le laser, la plume ou la pelote. Attrape la pelote à la souris et relâche-la en mouvement pour la lancer. Elle roule, rebondit et repart au contact de la patte. La plume oscille au bout du fil et le chat peut la retenir un instant. Le laser suit les gestes rapides. Le réglage « Aucun » laisse le chat libre. « Pause » suspend ses déplacements. Le son possède son propre interrupteur.
 - **Choisir un chat** — clique sur le portrait. La recherche et les pages de neuf portraits donnent accès à 90 profils, dont des variantes de longueur de poil et des chats de gouttière. Les trois tailles utilisent des facteurs de 0,6, 1 et 1,6.
 
 ## Surfaces et confidentialité
 
-Les rebords des fenêtres sont calculés à partir de leur géométrie visible. Si le Dock disparaît, le bas de l’écran sert de sol. En plein écran, le chat peut grimper sur un bord latéral quand il ne trouve aucun autre appui.
+Les rebords des fenêtres sont calculés à partir de leur géométrie visible. Si le Dock disparaît, le bas de l’écran sert de sol. Le chat n’escalade pas les côtés de l’écran. En pleine course, un appui bref peut lui permettre de rebondir une fois avant de retomber au sol. Il évalue la distance jusqu’aux rebords et peut passer par un appui plus bas pour approcher une hauteur. Sans appui accessible, il reste au niveau du sol.
+
+Les icônes du Bureau, les rebords de fenêtres, les sons et les interactions spontanées sont actifs au premier lancement. L’exploration intérieure est désactivée par défaut. Les jouets se choisissent séparément.
 
 La fonction « Explorer les éléments des apps » utilise l’autorisation **Réglages Système → Confidentialité et sécurité → Accessibilité → Praline**. La permission macOS est large. Le code se limite à repérer des éléments et leurs parents dans la fenêtre active et à demander leur rôle, leur position et leur taille. Il ne consulte ni contenu textuel, ni titre, ni URL et ne déclenche aucune action d’accessibilité. Une app qui expose peu d’éléments peut ne fournir aucun appui. Les contours de groupes sans bord visible, les changements rapides de fenêtre ou le défilement peuvent rendre une position approximative.
 
@@ -29,15 +31,17 @@ Utiliser Xcode avec ses outils en ligne de commande, Rust avec Cargo, uv et une 
 open .build/Praline.app
 ```
 
-Le script vérifie les empreintes des modèles, construit la bibliothèque statique de FERRO, compile le programme, signe localement l’app et exécute ses tests. Les tests peuvent aussi se lancer avec `.build/Praline.app/Contents/MacOS/Praline --test`. La signature locale peut nécessiter de renouveler une autorisation après une reconstruction. Le paquet n’est pas notarié.
+Le script vérifie les empreintes des modèles, prépare le gouttière avec Blender via le module Python `bpy` 5.3.1 et NumPy sous Python 3.13, construit la bibliothèque statique de FERRO, compile le programme, signe localement l’app et exécute ses tests. Les tests peuvent aussi se lancer avec `.build/Praline.app/Contents/MacOS/Praline --test`. La signature locale peut nécessiter de renouveler une autorisation après une reconstruction. Le paquet n’est pas notarié.
 
-`./render.sh` régénère les portraits et les deux collections de poses avec Metal. Après modification du squelette ou des matériaux, exécuter ce script puis `./build.sh`. Le dossier `work` conserve les entrées de génération et les fichiers temporaires hors Git.
+`./render.sh` régénère les portraits, les deux collections de poses et les 48 vues de chaque accessoire en relief avec Metal. Après modification du squelette ou des matériaux, exécuter ce script puis `./build.sh`. Le dossier `work` contient les fichiers de travail hors Git. Le script `Sculpt.py`, appelé par `Rig.py`, produit le fichier éditable `work/Praline.blend` avec le maillage, la texture et les clés de forme du gouttière. Le contrôle automatique vérifie que chaque arête du maillage de 765 010 triangles relie exactement deux faces.
 
 ## Rendu et tempérament
 
-Le Maine Coon et le gouttière roux utilisent deux maillages différents. Le squelette partagé comporte 55 articulations. Les images des deux chats principaux sont précalculées en 3D avec FERRO et Metal, puis réduites à 576 × 432 pixels. Les autres profils utilisent le même moteur à la demande, avec des maillages allégés et un cache. Les matériaux et les paramètres de morphologie modifient la robe, le volume, la longueur des membres, le museau, les oreilles et la queue selon le profil.
+Le Maine Coon et le gouttière roux utilisent deux maillages différents. Le squelette partagé comporte 55 articulations. FERRO crée les passes Metal de rendu, avec profondeur et anticrénelage. Les deux chats principaux disposent chacun de 1 250 images précalculées à 576 × 432 pixels. Pour les transitions, la marche, la chasse et les caresses, Praline recalcule les poses sur le maillage complet. Les autres profils utilisent le même moteur à la demande, avec un cache. Les rotations sont interpolées articulation par articulation. Le geste de frappe utilise la position et la vitesse du pointeur, puis la cible se fixe au moment de la frappe. Le contact avec le jouet se mesure dans le repère du bureau, après projection de la patte. Les matériaux et les paramètres de morphologie modifient la robe, le volume, la longueur des membres, le museau, les oreilles et la queue selon le profil.
 
 Le catalogue s’appuie sur les nomenclatures [FIFé](https://fifeweb.org/cats/breeds/), [TICA](https://tica.org/browse-all-breeds/) et [CFA](https://cfa.org/breeds/). Il comprend des variantes qui ne constituent pas des races distinctes. Les morphologies sont approximatives, en particulier les profils nus, les museaux plats, les oreilles repliées et les queues très courtes. Le profil polydactyle ne simule pas de doigts supplémentaires. Un tempérament pilote le rythme, l’intérêt pour le jeu et la sensibilité aux caresses. Ces réglages interprètent des tendances et laissent de la place aux réactions individuelles. Voir le [cours de l’université d’Helsinki](https://courses.mooc.fi/org/uh-veterinary-biosciences/courses/me-and-my-cat/chapter-3/feline-personality) et le [portrait du Maine Coon par la CFA](https://cfa.org/breed/maine-coon-cat/).
+
+Praline peut flairer un appui et y frotter sa joue. Il garde au maximum seize repères géométriques en mémoire pendant la session. Leur familiarité s’estompe après environ deux minutes de simulation. Ces durées sont des choix d’animation. Le comportement s’inspire du [marquage facial décrit par VCA](https://vcahospitals.com/resources/behavior-cat/why-do-cats-rub-their-faces-on-you-and-objects) et des [interactions sociales décrites par le manuel vétérinaire Merck](https://www.merckvetmanual.com/behavior/behavior-of-cats/social-behavior-of-cats).
 
 ## Crédits et références
 
