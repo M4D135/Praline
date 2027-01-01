@@ -88,6 +88,21 @@ vertex Out skinMesh(uint i [[vertex_id]], const device Vertex* mesh [[buffer(0)]
         }
     }
     float3 p = (m*float4(bind,1)).xyz;
+    // Glide the muscular outline of each shoulder with its own humerus.
+    // Fade at the midline, elbow and poll so neither blade drags the ribs
+    // or the other leg. Both reference points move with the torso.
+    if(v.p.y>.246 && v.p.y<.51 && v.p.z>.14 && v.p.z<.45) {
+        float side = sign(v.p.x);
+        float3 glenoid = (bones[side<0.?23:17]*float4(side*.068,.34,.342,1)).xyz;
+        float3 chest = (bones[15]*float4(side*.068,.34,.342,1)).xyz;
+        float3 glide = clamp(glenoid-chest,-.078,.078);
+        float blade = smoothstep(.14,.26,v.p.z)*(1.-smoothstep(.341,.45,v.p.z));
+        blade *= smoothstep(.246,.338,v.p.y)*(1.-smoothstep(.429,.51,v.p.y));
+        blade *= smoothstep(.009,.076,abs(v.p.x))*(1.-mask);
+        p.z += blade*glide.z*.63;
+        p.y += blade*(.21*glide.y-.24*glide.z+.006);
+        p.x += side*blade*(.003+.07*abs(glide.z));
+    }
     // A swept, tapered tail keeps the radius through deep bends between joints.
     float tail = dot(float4(v.j>=uchar4(50)),float4(v.w));
     if(cam.z<0 && tail>.01) {
@@ -109,7 +124,8 @@ vertex Out skinMesh(uint i [[vertex_id]], const device Vertex* mesh [[buffer(0)]
         float bodyRadius = (.047-.009*t);
         ring *= mix(1.,clamp(bodyRadius/max(.001,radius),.68,1.32),.62*smoothstep(.04,.22,t)*(1.-smoothstep(.85,1.,t)));
         centre += tangent*max(0.,dot(bind.yz-float2(.618,-.475),float2(.533,-.846)));
-        p = mix(p,centre+ring*(.91-.22*t),tail);
+        float3 root = (bones[1]*float4(bind,1)).xyz;
+        p = mix(root,centre+ring*(.91-.22*t),tail);
     }
     if(tail>.01 && style[3].x != 1.) {
         float3 base = (bones[1]*float4(0,.35,-.127,1)).xyz;

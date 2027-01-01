@@ -488,7 +488,22 @@ impl Host {
         }
     }
     pub fn paint(&mut self, i: usize, r: Rect, img: &RgbaImage, interactive: bool) {
-        unsafe { self.panels[i].paint(self.top, r, img, interactive) }
+        unsafe {
+            while self.panels.len() <= i {
+                self.panels.push(Panel::new(8));
+            }
+            self.panels[i].paint(self.top, r, img, interactive);
+        }
+    }
+    pub fn front(&self, i: usize) {
+        unsafe {
+            let _: () = msg_send![self.panels[i].window, orderFrontRegardless];
+        }
+    }
+    pub fn move_panel(&mut self, i: usize, r: Rect) {
+        unsafe {
+            self.panels[i].position(self.top, r, true);
+        }
     }
     pub fn hide(&self, i: usize) {
         unsafe {

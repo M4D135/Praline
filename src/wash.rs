@@ -171,6 +171,27 @@ impl Wash {
         m[918] = w * (0.42 + 0.32 * lick + 0.23 * self.sweep);
         m[936] = lick;
         m[942] = 0.79 * lick;
+        if deep {
+            // Transfer weight to the grounded haunch while the other leg
+            // rises. Keep the standing foot and the shoulder contacts fixed.
+            for (j, weight) in [
+                (1, 1.),
+                (2, 0.79),
+                (3, 0.29),
+                (7, 1.),
+                (8, 0.43),
+                (12, 0.61),
+                (13, 0.18),
+                (48, 0.51),
+                (49, 0.51),
+            ] {
+                put(
+                    m,
+                    j,
+                    Mat4::from_translation(-Vec3::Y * (0.051 * w * weight)) * mat(m, j),
+                );
+            }
+        }
         if self.mode == 4 {
             hind_leg(m, w, pulse);
         }

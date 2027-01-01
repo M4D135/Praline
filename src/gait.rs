@@ -42,23 +42,19 @@ fn shift(m: &mut [f32], j: usize, d: Vec3) {
 // Lengthen the loin where it meets the pelvis. Carry the entire hind limb
 // and tail with it. Leave curled poses, the bowl and airborne grips alone.
 pub fn posture(m: &mut [f32], clip: &str, t: f32) {
-    let walking = matches!(clip, "walk" | "stalk");
-    let running = matches!(clip, "run" | "sprint");
-    let stride = walking || running;
+    if matches!(clip, "walk" | "stalk" | "run" | "sprint") {
+        return super::spine::pose(m, clip, t);
+    }
     let amount = match clip {
         "idle" | "turn" | "look" | "sniff" | "arch" | "nuzzle" | "focus" | "eager" | "rub"
-        | "flick" | "recoil" | "walk" | "stalk" => 1.,
-        "swat" | "catch" | "run" | "sprint" => 0.65,
+        | "flick" | "recoil" => 1.,
+        "swat" | "catch" => 0.65,
         "launch" | "stretch" | "settle" | "lift" | "reach" => smooth(1. - t / 0.48),
         "land" => smooth((t - 0.58) / 0.42),
         "groom" => 0.77 + 0.23 * smooth(1. - t.min(1. - t) / 0.19),
         _ => return,
     };
-    let step = TAU * t;
-    let rolling = if walking { 1. } else { 0. };
-    let sway = rolling * step.sin();
-    let bob = rolling * (2. * step + 0.45).cos();
-    let hip = Vec3::new(-0.009 * sway, -0.012 + 0.005 * bob, -0.062) * amount;
+    let hip = Vec3::new(0., -0.012, -0.062) * amount;
     for j in (1..=11).chain(50..=54) {
         let w = if (2..=11).contains(&j) { 0. } else { 1. };
         shift(m, j, hip * Vec3::new(w, w, 1.));
@@ -73,26 +69,14 @@ pub fn posture(m: &mut [f32], clip: &str, t: f32) {
         (48, 0.45),
         (49, 0.45),
     ] {
-        let d = Vec3::new(0.009 * sway, -0.018 - 0.005 * bob, -0.005);
+        let d = Vec3::new(0., -0.018, -0.005);
         shift(m, j, (d * amount).lerp(hip, w));
     }
     // Place the poll above and ahead of the withers. The head floats a
     // little against the shoulder roll, while the base of the neck follows.
-    let drop = if walking {
-        0.087
-    } else if running {
-        0.048
-    } else {
-        0.076
-    };
-    let extend = if stride { 0.022 } else { 0.044 };
     let neck = mat(m, 56).transform_point3(Vec3::new(0., 0.43, 0.35));
     for (j, w) in [(55, 1.), (56, 0.67)] {
-        let d = Vec3::new(
-            0.004 * sway,
-            -drop + 0.006 * bob,
-            extend + 0.007 * rolling * (2. * step).sin(),
-        );
+        let d = Vec3::new(0., -0.076, 0.044);
         let lead = if clip == "turn" {
             -0.42 * (PI * t).sin().powi(2)
         } else {
@@ -100,43 +84,90 @@ pub fn posture(m: &mut [f32], clip: &str, t: f32) {
         };
         let delta = Mat4::from_translation(neck + d * w * amount)
             * Mat4::from_rotation_y(lead * w)
-            * Mat4::from_rotation_x(if stride {
-                0.053 * w * amount
-            } else {
-                0.023 * w * amount
-            })
+            * Mat4::from_rotation_x(0.023 * w * amount)
             * Mat4::from_translation(-neck);
         put(m, j, delta * mat(m, j));
     }
 }
 
-// A gallop has two staggered front and rear contacts separated by
-// suspension. Keep the captured folding of the spine between supports.
-pub fn gallop(m: &mut [f32], short: bool, t: f32, distance: f32) {
-    let (sn, cs) = m[912].sin_cos();
-    let (st, ct) = m[913].sin_cos();
-    let right = Vec3::new(sn, 0., cs);
-    let up = Vec3::new(cs * st, ct, -sn * st);
-    // The exported gallop has a free floor (-0.5). Bring the coat
-    // compression plane up to the track, keeping flight frames clear.
-    m[920] = 0.;
-    let distance = if distance > 0. { distance } else { 133. };
-    for (i, (digit, pad)) in pads(short).into_iter().enumerate() {
-        let half = if i < 2 { 0.1245 } else { 0.118 };
-        let u = (t - [0.42, 0.566, 0.056, 0.87][i] - half + 0.5).rem_euclid(1.) - 0.5;
-        let off = (u.abs() - half).max(0.);
-        let planted = smooth(1. - off / 0.119);
-        let point = mat(m, digit).transform_point3(pad);
-        let x = [-12., -14., 29., 21.][i] + 12. + 0.5 * m[921] - distance * u;
-        let target = if i % 2 == 0 { 1.94 } else { 1.18 };
-        let projected = 112. * up.dot(point);
-        let clearance = target + smooth(off / 0.128) * 5.5;
-        let height = target * planted + projected.max(clearance) * (1. - planted);
-        let delta =
-            (right * ((x - 112. * right.dot(point)) * planted) + up * (height - projected)) / 112.;
-        for (k, w) in [0.04, 0.33, 0.79, 1., 1.].into_iter().enumerate() {
-            shift(m, [2, 7, 17, 23][i] + k, delta * w);
-        }
+// Each gallop stride has two pairs of contacts separated by two flights.
+// Position and velocity at both ends of a swing match the planted foot.
+fn gallop(t: f32, i: usize) -> (f32, f32, f32) {
+    let duty = if i < 2 { 0.249 } else { 0.236 };
+    let u = (t - [0.42, 0.566, 0.056, 0.87][i]).rem_euclid(1.);
+    let swing = ((u - duty) / (1. - duty)).max(0.);
+    let lift = (PI * swing).sin().powi(2);
+    // Push back during the first half of recovery, fold under the
+    // abdomen in the second. The forelimbs reverse that sequence.
+    let sweep = if i < 2 {
+        -0.065 - 0.301 * (PI * swing).cos()
+    } else {
+        0.121 - 0.211 * (PI * swing).cos()
+    };
+    (
+        duty * 0.5 - u + smooth(swing) + lift * sweep,
+        lift * (1. + (if i < 2 { 0.49 } else { -0.47 }) * (PI * swing).cos()),
+        swing,
+    )
+}
+
+// Map a bind-space segment onto the chain without scaling the bone.
+fn map(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> Mat4 {
+    let q = glam::Quat::from_rotation_arc((b - a).normalize(), (d - c).normalize());
+    Mat4::from_rotation_translation(q, c - q * a)
+}
+
+fn joint(root: Vec3, distal: Vec3, a: f32, b: f32, bend: f32) -> (Vec3, Vec3) {
+    let d = distal - root;
+    let axis = d.normalize();
+    // Ease into full extension. Hard-clamping reach makes the hinge
+    // snap straight on the last frames before landing.
+    let limit = (a + b) * 0.997;
+    let knee = 0.030;
+    let deficit = (limit - d.length()).clamp(-knee, knee);
+    let span = d.length().min(limit - knee).max((a - b).abs() + 0.001) + knee
+        - (deficit + knee).powi(2) / (4. * knee);
+    let start = distal - axis * span;
+    let along = (a * a + span * span - b * b) / (2. * span);
+    let side = Vec3::X.cross(axis).normalize();
+    (
+        start,
+        start + axis * along + side * (bend * (a * a - along * along).max(0.).sqrt()),
+    )
+}
+
+// The knee bends forward and the hock trails behind it. The two sides
+// have different rest offsets on the scanned meshes.
+fn hind(m: &mut [f32], short: bool, j: usize, pad: Vec3, paw: Vec3, roll: f32) {
+    let sign = pad.x.signum();
+    let x = sign * 0.071;
+    let (hip, knee, heel) = if short {
+        (
+            Vec3::new(x, 0.35, -0.05),
+            Vec3::new(x, 0.217, 0.025),
+            Vec3::new(x, 0.106, if sign > 0. { -0.104 } else { -0.087 }),
+        )
+    } else {
+        (
+            Vec3::new(x, 0.352, -0.084),
+            Vec3::new(x, 0.183, -0.025),
+            Vec3::new(x, 0.102, if sign > 0. { -0.165 } else { -0.142 }),
+        )
+    };
+    let coxa = mat(m, 1).transform_point3(hip);
+    let foot = Mat4::from_rotation_x(roll);
+    let hock = paw + foot.transform_vector3(heel - pad);
+    let (top, stifle) = joint(coxa, hock, hip.distance(knee), knee.distance(heel), -1.);
+    put(m, j, map(hip, knee, top, stifle));
+    put(m, j + 1, map(knee, heel, stifle, hock));
+    let lower = Mat4::from_translation(paw) * foot * Mat4::from_translation(-pad);
+    // Flatten the toes through support even while the metatarsus rolls.
+    let toes = Mat4::from_translation(paw)
+        * Mat4::from_rotation_x((roll - 0.31).max(0.))
+        * Mat4::from_translation(-pad);
+    put(m, j + 2, lower);
+    for k in j + 3..=j + 4 {
+        put(m, k, toes);
     }
 }
 
@@ -160,7 +191,11 @@ fn foot(t: f32, i: usize, low: bool) -> (f32, f32, f32) {
 }
 
 pub fn place(m: &mut [f32], short: bool, clip: &str, t: f32, distance: f32, accent: Accent) {
-    let moving = matches!(clip, "walk" | "stalk");
+    let fast = matches!(clip, "run" | "sprint");
+    let moving = fast || matches!(clip, "walk" | "stalk");
+    if fast {
+        m[920] = 0.;
+    }
     let low = clip == "stalk";
     let turning = clip == "turn";
     let (sn, cs) = m[912].sin_cos();
@@ -170,20 +205,30 @@ pub fn place(m: &mut [f32], short: bool, clip: &str, t: f32, distance: f32, acce
     let floor = m[920];
     let span = if moving && distance > 0. {
         distance
+    } else if fast {
+        133.
     } else if low {
         45.
     } else {
         58.
     };
-    for (i, (digit, pad)) in pads(short).into_iter().enumerate() {
+    for (i, (_, pad)) in pads(short).into_iter().enumerate() {
         let near = i % 2 == 1;
         let sign = if near { -1. } else { 1. };
-        let (step, lift, swing) = if moving {
+        let (step, lift, swing) = if fast {
+            gallop(t, i)
+        } else if moving {
             foot(t, i, low)
         } else {
             (0., 0., 0.)
         };
-        let rise = if low {
+        let rise = if fast {
+            if i < 2 {
+                16.2
+            } else {
+                12.9
+            }
+        } else if low {
             4.7
         } else if i < 2 {
             6.1
@@ -194,13 +239,29 @@ pub fn place(m: &mut [f32], short: bool, clip: &str, t: f32, distance: f32, acce
         let h = rise * lift * (span / 42.).clamp(0.43, 1.);
         if i < 2 {
             if moving {
-                let p = mat(m, digit).transform_point3(pad);
-                let target = if near { -5.6 } else { -1.6 };
-                let d = right * ((target + x) / 112. - right.dot(p))
-                    + up * (floor + (h + if near { 0.95 } else { 1.72 }) / 112. - up.dot(p));
-                for (j, w) in [0.04, 0.32, 0.73, 1., 1.].into_iter().enumerate() {
-                    shift(m, 2 + i * 5 + j, d * w)
-                }
+                // On a level walk the hind paw lands near the preceding
+                // print of the ipsilateral forefoot (direct registration).
+                let target = if fast {
+                    if near {
+                        -17.
+                    } else {
+                        -12.
+                    }
+                } else if near {
+                    -23.
+                } else {
+                    -17.
+                };
+                let p = Vec3::new(pad.x, 0., 0.);
+                let position = (target + x + 12. + 0.5 * m[921]) / 112.;
+                let mut paw = Vec3::new(p.x, 0., (position - right.dot(p)) / cs);
+                paw.y = (floor + (h + if near { 0.95 } else { 1.72 }) / 112. - up.dot(paw)) / ct;
+                let roll = if fast {
+                    (-x / 34.).clamp(-0.18, 1.05) + lift * 0.41
+                } else {
+                    (-x / 39.).clamp(-0.13, 0.61) + lift * (0.47 + 0.29 * (PI * swing).cos())
+                };
+                hind(m, short, if near { 7 } else { 2 }, pad, paw, roll);
             }
             continue;
         }
@@ -226,7 +287,11 @@ pub fn place(m: &mut [f32], short: bool, clip: &str, t: f32, distance: f32, acce
         paw.y = (floor + (y + if near { 0.99 } else { 1.77 }) / 112. - up.dot(paw)) / ct;
         // A compliant wrist folds just after lift, opens before touchdown.
         // Lock the sole through stance, even when the shoulder overtakes it.
-        let curl = lift * (0.85 + 0.52 * (PI * swing).cos());
+        let curl = if fast {
+            lift * (0.88 + 1.87 * (PI * swing).cos()).max(-0.31)
+        } else {
+            lift * (0.74 + 0.56 * (PI * swing).cos())
+        };
         let rot = Mat4::from_rotation_x(curl);
         let wrist = Vec3::new(
             pad.x,
@@ -242,10 +307,16 @@ pub fn place(m: &mut [f32], short: bool, clip: &str, t: f32, distance: f32, acce
         let carpus = paw + rot.transform_vector3(wrist - pad);
         let upper = (root - elbow).length();
         let lower = (elbow - wrist).length();
-        let center = mat(m, j).transform_point3(root);
-        let glide = (x * 0.43).clamp(-7.1, 7.1);
+        let center = mat(m, if moving { 15 } else { j }).transform_point3(root);
+        let glide = if fast {
+            (x * 0.29).clamp(-8., 7.) - 5.2 * lift
+        } else {
+            (x * 0.48).clamp(-8.1, 8.1)
+        };
         let z = if turning {
             0.334
+        } else if moving {
+            center.z + glide / 112.
         } else {
             0.337 + (0.5 * m[921] + glide) / 112.
         };
@@ -262,28 +333,21 @@ pub fn place(m: &mut [f32], short: bool, clip: &str, t: f32, distance: f32, acce
             0.
         };
         let base = Vec3::new(
-            sign * 0.068 + pet * 0.011,
-            (floor + line + weight) * 0.82 + center.y * 0.18 - 0.009 * pet.abs(),
+            if moving {
+                center.x
+            } else {
+                sign * 0.068 + pet * 0.011
+            },
+            if moving {
+                center.y + weight + if fast { 0.021 - 0.009 * lift } else { 0.011 }
+            } else {
+                (floor + line) * 0.82 + center.y * 0.18 - 0.009 * pet.abs()
+            },
             z,
         );
         // Keep both segments rigid at full reach by sliding the scapula,
         // never by detaching the foot or stretching the radius.
-        let d = carpus - base;
-        let a = d.normalize();
-        let length = d.length().min((upper + lower) * 0.995);
-        let shoulder = carpus - a * length;
-        let along = (upper * upper + length * length - lower * lower) / (2. * length);
-        let hinge = shoulder
-            + a * along
-            + Vec3::X.cross(a).normalize() * (upper * upper - along * along).max(0.).sqrt();
-        let map = |a: Vec3, b: Vec3, c: Vec3, d: Vec3| {
-            Mat4::from_translation(c)
-                * Mat4::from_quat(glam::Quat::from_rotation_arc(
-                    (b - a).normalize(),
-                    (d - c).normalize(),
-                ))
-                * Mat4::from_translation(-a)
-        };
+        let (shoulder, hinge) = joint(base, carpus, upper, lower, 1.);
         put(m, j, map(root, elbow, shoulder, hinge));
         put(m, j + 1, map(elbow, wrist, hinge, carpus));
         let hand = Mat4::from_translation(paw) * rot * Mat4::from_translation(-pad);

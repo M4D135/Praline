@@ -880,6 +880,9 @@ fn gait_sheet() {
                 let t = k as f32 / 50.;
                 let im = a.frame(c, t, 0, if k == 0 { 1. } else { 0.012 }, [44., 40.]);
 
+                if row == 1 && std::env::var_os("PRALINE_PHASES").is_some() {
+                    im.save(dir.join(format!("Roux-{c}-{k:02}.png"))).unwrap();
+                }
                 if k % 5 == 0 && k < 50 {
                     let thumb = imageops::resize(&im, 296, 222, imageops::FilterType::Triangle);
                     imageops::overlay(

@@ -25,6 +25,11 @@ const SKY: u32 = 0x115bcf;
 #[derive(Clone, Copy)]
 pub enum Cmd {
     Tab(usize),
+    Wish(usize),
+    Detach,
+    AttachAll,
+    Mosaic,
+    Zoom(f32),
     History(usize),
     Preference(usize),
     Emotion(usize),
@@ -44,11 +49,66 @@ pub enum Cmd {
     #[cfg(target_os = "macos")]
     Update,
 }
+pub const TABS: [(usize, &str); 6] = [
+    (0, "Mon chat"),
+    (7, "Envies"),
+    (9, "Émotions"),
+    (1, "Cerveau"),
+    (2, "Caractère"),
+    (3, "Réglages"),
+];
+pub fn group(tab: usize) -> usize {
+    match tab {
+        4 => 0,
+        5 | 8 => 1,
+        6 | 10 => 2,
+        _ => tab,
+    }
+}
+const WISH: [&str; 8] = [
+    "Manger",
+    "Boire",
+    "Dormir",
+    "Être caressé",
+    "Jouer",
+    "Se balader",
+    "Explorer",
+    "Marquer",
+];
+fn score(v: f32) -> String {
+    if v.abs() < 0.005 {
+        "0,00".into()
+    } else {
+        format!("{v:+.2}").replace('.', ",")
+    }
+}
+fn strongest(values: &[f32; 8]) -> usize {
+    (0..8)
+        .max_by(|&a, &b| values[a].abs().total_cmp(&values[b].abs()))
+        .unwrap()
+}
+fn impact_color(v: f32) -> u32 {
+    if v.abs() < 0.005 {
+        SUB
+    } else if v > 0. {
+        MINT
+    } else {
+        GOLD
+    }
+}
+#[derive(Default)]
+pub struct Canvas {
+    pub img: RgbaImage,
+    buttons: Vec<(Rect, Cmd)>,
+}
 pub struct Ui {
     fonts: [FontArc; 2],
     img: RgbaImage,
     buttons: Vec<(Rect, Cmd)>,
     pub tab: usize,
+    pub floating: bool,
+    pub detached: u8,
+    pub wish: Option<usize>,
     #[cfg(target_os = "macos")]
     pub updates: crate::update::Updates,
     page: usize,
@@ -70,16 +130,6 @@ fn tint(x: u32, y: u32, f: f32) -> u32 {
 }
 fn small(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
     imageops::resize(img, w, h, imageops::FilterType::Lanczos3)
-}
-pub fn panel(area: Rect, [x, y]: [f32; 2]) -> Rect {
-    let ratio = (area.w / W).min(area.h / H).min(1.);
-    let (w, h) = (W * ratio, H * ratio);
-    Rect::new(
-        x.clamp(area.x, (area.right() - w).max(area.x)),
-        y.clamp(area.y, (area.bottom() - h).max(area.y)),
-        w,
-        h,
-    )
 }
 impl Ui {
     pub fn portrait(
@@ -107,8 +157,15 @@ impl Ui {
         }
         self.portraits[i] = portrait;
     }
-    pub fn image(&self) -> &RgbaImage {
-        &self.img
+    pub fn render(&mut self, canvas: &mut Canvas, life: &Life, cats: &[Profile], ax: i32) {
+        if canvas.img.width() == 0 {
+            canvas.img = RgbaImage::new(W as u32 * 2, H as u32 * 2);
+        }
+        std::mem::swap(&mut self.img, &mut canvas.img);
+        std::mem::swap(&mut self.buttons, &mut canvas.buttons);
+        self.draw(life, cats, ax);
+        std::mem::swap(&mut self.buttons, &mut canvas.buttons);
+        std::mem::swap(&mut self.img, &mut canvas.img);
     }
     pub fn new(root: &Path, cats: &[Profile]) -> Self {
         #[cfg(target_os = "macos")]
@@ -146,6 +203,9 @@ impl Ui {
             img: RgbaImage::new(W as u32 * 2, H as u32 * 2),
             buttons: vec![],
             tab: 0,
+            floating: false,
+            detached: 0,
+            wish: None,
             #[cfg(target_os = "macos")]
             updates: Default::default(),
             page: 0,
@@ -157,20 +217,7 @@ impl Ui {
         }
     }
     pub fn hit(&self, x: f32, y: f32) -> Option<Cmd> {
-        if self.tab == 9 {
-            let (dx, dy) = (x - 137., 275. - y);
-            if (13.0..=104.).contains(&dx.hypot(dy)) {
-                return Some(Cmd::Emotion(
-                    ((dx.atan2(dy) / std::f32::consts::FRAC_PI_4).round() as i32).rem_euclid(8)
-                        as usize,
-                ));
-            }
-        }
-        self.buttons
-            .iter()
-            .rev()
-            .find(|(r, _)| r.contains(x, y))
-            .map(|(_, c)| *c)
+        button_at(&self.buttons, x, y)
     }
     pub fn history(&mut self, page: usize) {
         self.older = page;
@@ -276,7 +323,8 @@ impl Ui {
             .map(|ch| font.h_advance(font.glyph_id(ch)))
             .sum::<f32>()
             * 0.5;
-        let offset = ((w as f32 - width) * 0.5).round().max(10.) as i32;
+        let padding = if tab { 4 } else { 10 };
+        let offset = ((w as f32 - width) * 0.5).round().max(padding as f32) as i32;
         self.text(
             x + offset,
             y + (h - 16) / 2,
@@ -294,7 +342,7 @@ impl Ui {
             },
             text,
             true,
-            w - 20,
+            w - 2 * padding,
         );
         self.buttons
             .push((Rect::new(x as f32, y as f32, w as f32, h as f32), cmd));
@@ -380,14 +428,57 @@ impl Ui {
             selected.map_or(INK, |i| COLORS[i]),
         );
     }
+    // Keep the selected channel and wish in sync, even in separate windows.
+    fn selection(&self, cat: &brain::Cat) -> (usize, usize) {
+        let i = self.emotion.unwrap_or_else(|| {
+            if let Some(k) = self.wish {
+                let v = cat.emotion_influences(brain::WISHES[k]);
+                let best = strongest(&v);
+                if v[best].abs() >= 0.005 {
+                    return best;
+                }
+            }
+            cat.affect.strongest()
+        });
+        let k = self.wish.unwrap_or_else(|| {
+            let v = brain::WISHES.map(|act| cat.emotion_influences(act)[i]);
+            let best = strongest(&v);
+            if v[best].abs() >= 0.005 {
+                best
+            } else {
+                strongest(&cat.wishes())
+            }
+        });
+        (i, k)
+    }
     fn emotions(&mut self, life: &Life) {
         let a = &life.cat.affect;
-        let i = self.emotion.unwrap_or_else(|| a.strongest());
-        let color = COLORS[i];
+        let (i, k) = self.selection(&life.cat);
+        let color = tint(COLORS[i], INK, 0.64);
         self.text(22, 109, 20, INK, "Roue de Plutchik", true, 260);
-        self.btn([327, 107, 135, 31], "‹ Mon chat", Cmd::Tab(0), false);
+        self.btn([327, 107, 135, 31], "Voir les envies ›", Cmd::Tab(7), false);
         self.rect(20, 151, 443, 252, 16, CARD);
-        self.flower(137, 275, 104, &a.levels, Some(i));
+        self.flower(137, 270, 99, &a.levels, Some(i));
+        let activity = life
+            .cat
+            .needs
+            .memory
+            .context
+            .iter()
+            .skip(i)
+            .step_by(8)
+            .map(|v| v.abs())
+            .sum::<f32>()
+            / 128.;
+        self.text(
+            37,
+            377,
+            13,
+            SUB,
+            &format!("128 neurones  ·  activité {activity:.2}").replace('.', ","),
+            false,
+            204,
+        );
         for (j, &name) in crate::affect::NAMES.iter().enumerate() {
             let y = 163 + j as i32 * 29;
             if j == i {
@@ -407,7 +498,7 @@ impl Ui {
                 398,
                 y + 4,
                 14,
-                COLORS[j],
+                if j == i { BLUE } else { SUB },
                 &format!("{:.0} %", 100. * a.levels[j]),
                 true,
                 50,
@@ -433,34 +524,153 @@ impl Ui {
             296,
         );
         self.text(22, 451, 15, INK, crate::affect::EFFECTS[i], false, 439);
-        let b = &life.cat.needs.memory;
-        let activity = b
-            .context
-            .iter()
-            .skip(i)
-            .step_by(8)
-            .map(|v| v.abs())
-            .sum::<f32>()
-            / 128.;
+        let effects = brain::WISHES.map(|act| life.cat.emotion_influences(act)[i]);
+
+        self.rect(20, 481, 443, 59, 12, CARD);
+        self.text(33, 489, 13, SUB, "Effet direct sur le score", false, 198);
+        self.text(33, 509, 15, INK, WISH[k], true, 141);
         self.text(
-            22,
-            487,
-            13,
-            SUB,
-            "128 neurones associés  ·  dernière décision",
-            false,
-            311,
-        );
-        self.text(
-            22,
-            511,
-            14,
-            INK,
-            &format!("Activation moyenne en valeur absolue   {:.2}", activity),
+            177,
+            509,
+            15,
+            impact_color(effects[k]),
+            &format!("{} pt", score(effects[k])),
             true,
-            308,
+            100,
         );
-        self.btn([340, 490, 122, 35], "Cerveau ›", Cmd::Tab(1), false);
+        self.btn([320, 495, 126, 31], "Cerveau ›", Cmd::Tab(1), false);
+    }
+    fn wishes(&mut self, life: &Life) {
+        let cat = &life.cat;
+        let values = cat.wishes();
+        let (i, k) = self.selection(cat);
+        let contributions = cat.emotion_influences(brain::WISHES[k]);
+
+        self.text(22, 109, 20, INK, "Envies du moment", true, 270);
+        self.btn([327, 107, 135, 31], "Émotions ›", Cmd::Tab(9), false);
+        self.rect(20, 151, 443, 310, 15, CARD);
+        self.text(33, 161, 13, SUB, "ENVIE", true, 90);
+        self.text(158, 161, 13, SUB, "INTENSITÉ", true, 111);
+        let heading = self.emotion.map_or_else(
+            || "EFFET DE L’HUMEUR".to_owned(),
+            |idx| format!("EFFET · {}", crate::affect::NAMES[idx].to_uppercase()),
+        );
+        self.text(319, 161, 13, SUB, &heading, true, 136);
+        for (j, &name) in WISH.iter().enumerate() {
+            let y = 188 + j as i32 * 34;
+            let v = values[j].clamp(0., 1.);
+            let effects = cat.emotion_influences(brain::WISHES[j]);
+            let net = if self.emotion.is_some() {
+                effects[i]
+            } else {
+                effects.iter().sum::<f32>()
+            };
+            if j == k {
+                self.rect(26, y - 5, 431, 31, 8, 0xeaf1fe);
+            }
+            self.text(
+                34,
+                y + 1,
+                15,
+                if j == k { BLUE } else { INK },
+                name,
+                true,
+                112,
+            );
+            self.rect(158, y + 7, 89, 7, 3, RAIL);
+            self.rect(
+                158,
+                y + 7,
+                (v * 89.).round() as i32,
+                7,
+                3,
+                if j == k { BLUE } else { 0x6199ec },
+            );
+            self.text(
+                255,
+                y + 2,
+                14,
+                SUB,
+                &format!("{:.0} %", v * 100.),
+                false,
+                48,
+            );
+            self.text(
+                333,
+                y + 1,
+                15,
+                impact_color(net),
+                &format!("{} pt", score(net)),
+                true,
+                94,
+            );
+            self.text(435, y, 17, if j == k { BLUE } else { SUB }, "›", true, 15);
+            self.buttons
+                .push((Rect::new(26., (y - 5) as f32, 431., 32.), Cmd::Wish(j)));
+        }
+        self.rect(20, 471, 443, 69, 13, CARD);
+        self.rect(33, 485, 11, 11, 5, COLORS[i]);
+        self.text(
+            53,
+            481,
+            15,
+            INK,
+            &format!("{}  ·  {}", crate::affect::NAMES[i], WISH[k]),
+            true,
+            276,
+        );
+        self.text(
+            333,
+            481,
+            15,
+            impact_color(contributions[i]),
+            &format!("{} pt", score(contributions[i])),
+            true,
+            94,
+        );
+        let note = if contributions[i].abs() < 0.005 {
+            "Cette émotion n’a pas d’effet direct sur cette envie."
+        } else if k == 6 && life.reachable == 0 {
+            "Il attend un appui à portée pour explorer."
+        } else if self.emotion.is_some() {
+            "Émotion sélectionnée dans la roue. Clique pour la retrouver."
+        } else {
+            "Les points indiquent de combien l’humeur modifie le score."
+        };
+        self.text(33, 509, 14, SUB, note, false, 417);
+        self.buttons
+            .push((Rect::new(20., 471., 443., 69.), Cmd::Tab(9)));
+    }
+    fn navigation(&mut self) {
+        if self.floating {
+            let title = TABS.iter().find(|t| t.0 == group(self.tab)).unwrap().1;
+            self.text(21, 64, 19, INK, title, true, 209);
+            self.btn([225, 58, 36, 32], "−", Cmd::Zoom(-0.1), false);
+            self.btn([267, 58, 36, 32], "+", Cmd::Zoom(0.1), false);
+            self.btn([314, 58, 149, 32], "Rattacher", Cmd::Close, false);
+        } else {
+            let mut x = 10;
+            for (j, (tab, name)) in TABS.iter().enumerate() {
+                let w = [78, 62, 81, 74, 81, 78][j];
+                self.btn(
+                    [x, 58, w, 34],
+                    name,
+                    Cmd::Tab(*tab),
+                    group(self.tab) == *tab,
+                );
+                if self.detached & (1 << j) != 0 {
+                    self.external(x + w - 11, 59, 8);
+                }
+                x += w + 2;
+            }
+        }
+    }
+    fn external(&mut self, x: i32, y: i32, s: i32) {
+        self.rect(x, y, s, 2, 1, BLUE);
+        self.rect(x + s - 2, y, 2, s, 1, BLUE);
+        for k in 1..s {
+            self.rect(x + s - k - 1, y + k - 1, 2, 2, 1, BLUE);
+        }
     }
     pub fn draw(&mut self, life: &Life, cats: &[Profile], ax: i32) -> &RgbaImage {
         use Cmd::*;
@@ -480,21 +690,20 @@ impl Ui {
             self.rect(x, y, 5, 7, 2, 0xfefeff);
         }
         self.rect(30, 30, 15, 10, 5, 0xfefeff);
-        self.text(64, 17, 21, INK, "Praline", true, 80);
-        self.rect(
-            144,
-            15,
-            171,
-            28,
-            14,
-            if life.pause { 0xffecd4 } else { 0xdaf6ef },
-        );
-        self.rect(154, 26, 6, 6, 3, if life.pause { GOLD } else { MINT });
+        self.text(64, 9, 20, INK, "Praline", true, 105);
+        if !self.floating && self.tab != 11 {
+            self.btn([199, 13, 116, 32], "Détacher    ", Detach, false);
+            self.external(289, 23, 11);
+        }
         self.text(
-            166,
-            21,
-            14,
-            if life.pause { GOLD } else { MINT },
+            64,
+            32,
+            12,
+            if life.pause || life.save_error {
+                GOLD
+            } else {
+                MINT
+            },
             if life.save_error {
                 "Échec de sauvegarde"
             } else if life.pause {
@@ -522,7 +731,7 @@ impl Ui {
                 action(life.active.clip)
             },
             true,
-            141,
+            131,
         );
         self.btn(
             [325, 13, 91, 32],
@@ -531,29 +740,10 @@ impl Ui {
             false,
         );
         self.btn([425, 13, 38, 32], "×", Close, false);
-        for (i, (tab, t)) in [
-            (0, "Mon chat"),
-            (7, "Envies"),
-            (1, "Cerveau"),
-            (2, "Caractère"),
-            (3, "Réglages"),
-        ]
-        .iter()
-        .enumerate()
-        {
-            self.btn(
-                [20 + i as i32 * 89, 58, 87, 34],
-                t,
-                Tab(*tab),
-                self.tab == *tab
-                    || matches!(self.tab, 5 | 8) && *tab == 1
-                    || matches!(self.tab, 6 | 10) && *tab == 2
-                    || matches!(self.tab, 4 | 9) && *tab == 0,
-            )
-        }
+        self.navigation();
         #[cfg(target_os = "macos")]
-        if self.updates.available() {
-            self.rect(452, 61, 8, 8, 4, 0xe86920);
+        if self.updates.available() && !self.floating {
+            self.rect(453, 62, 7, 7, 3, 0xe86920);
         }
         match self.tab {
             0 => {
@@ -631,59 +821,21 @@ impl Ui {
                     )
                 }
             }
-            9 => self.emotions(life),
-            7 => {
-                let d = n.drives;
-                self.text(22, 111, 20, INK, "Envies du moment", true, 285);
+            11 => {
+                self.text(23, 126, 21, INK, "Onglets détachés", true, 418);
                 self.text(
-                    22,
-                    145,
-                    14,
+                    23,
+                    164,
+                    15,
                     SUB,
-                    "Plus la jauge monte, plus ce comportement devient probable.",
+                    "Clique sur un onglet pour afficher sa fenêtre.",
                     false,
-                    440,
+                    420,
                 );
-                let items = [
-                    ("Manger", 1. - n.food, GOLD, "Il réclame un repas."),
-                    ("Boire", 1. - n.water, SKY, "Il cherche sa gamelle d’eau."),
-                    (
-                        "Dormir",
-                        1. - cat.energy,
-                        0x6844ca,
-                        "Il cherche un endroit calme.",
-                    ),
-                    (
-                        "Être caressé",
-                        d.company,
-                        0xa63283,
-                        "Il vient présenter sa joue.",
-                    ),
-                    ("Jouer", d.play, GOLD, "Il guette un mouvement."),
-                    ("Se balader", d.wander, MINT, "Il se dégourdit les pattes."),
-                    (
-                        "Explorer",
-                        d.explore,
-                        SKY,
-                        if life.reachable == 0 {
-                            "Il attend un appui à portée."
-                        } else {
-                            "Il cherche un nouveau rebord."
-                        },
-                    ),
-                    (
-                        "Marquer",
-                        d.mark,
-                        0xa63283,
-                        "Il frotte sa joue sur un appui.",
-                    ),
-                ];
-                for (i, (label, value, color, desc)) in items.into_iter().enumerate() {
-                    let y = 182 + i as i32 * 46;
-                    self.bar(22, y, 183, label, value, color);
-                    self.text(226, y + 3, 14, SUB, desc, false, 237);
-                }
+                self.btn([23, 207, 193, 35], "Tout rattacher", AttachAll, true);
             }
+            9 => self.emotions(life),
+            7 => self.wishes(life),
             1 => {
                 self.text(22, 110, 19, INK, "Activité neuronale", true, 221);
                 for (i, sample) in b.history.iter().rev().take(17).enumerate() {
@@ -1420,15 +1572,24 @@ impl Ui {
             }
         }
         self.rect(21, 551, 441, 1, 0, RAIL);
-        self.btn([21, 560, 141, 31], "Rappeler au sol", Recall, false);
-        self.btn([170, 560, 87, 31], "Appeler", Call, false);
+        self.btn([20, 560, 119, 31], "Rappeler au sol", Recall, false);
+        self.btn([145, 560, 78, 31], "Appeler", Call, false);
         self.btn(
-            [265, 560, 107, 31],
+            [229, 560, 83, 31],
             if cfg.sound { "Son actif" } else { "Son coupé" },
             Toggle(3),
             cfg.sound,
         );
-        self.btn([380, 560, 81, 31], "Quitter", Quit, false);
+        if self.detached == 0 {
+            self.btn([318, 560, 80, 31], "Tout voir", Mosaic, false);
+        } else {
+            self.btn([318, 560, 80, 31], "Grouper", AttachAll, false);
+        }
+        if self.floating {
+            self.btn([404, 560, 60, 31], "Fermer", Close, false);
+        } else {
+            self.btn([404, 560, 60, 31], "Quitter", Quit, false);
+        }
         &self.img
     }
 }
@@ -1453,4 +1614,26 @@ pub fn action(c: &str) -> &str {
         "wriggle" => "En plein jeu",
         _ => "Éveillé",
     }
+}
+
+impl Canvas {
+    pub fn hit(&self, tab: usize, x: f32, y: f32) -> Option<Cmd> {
+        if tab == 9 {
+            let (dx, dy) = (x - 137., 270. - y);
+            if (13.0..=99.).contains(&dx.hypot(dy)) {
+                return Some(Cmd::Emotion(
+                    ((dx.atan2(dy) / std::f32::consts::FRAC_PI_4).round() as i32).rem_euclid(8)
+                        as usize,
+                ));
+            }
+        }
+        button_at(&self.buttons, x, y)
+    }
+}
+fn button_at(buttons: &[(Rect, Cmd)], x: f32, y: f32) -> Option<Cmd> {
+    buttons
+        .iter()
+        .rev()
+        .find(|(r, _)| r.contains(x, y))
+        .map(|(_, c)| *c)
 }

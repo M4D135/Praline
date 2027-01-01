@@ -60,7 +60,7 @@ pub struct Host {
     pub area: Rect,
     pub windows: Vec<Rect>,
     pub count: i32,
-    panels: [HWND; 3],
+    panels: [HWND; 3 + crate::ui::TABS.len()],
     icon: NOTIFYICONDATAW,
 }
 impl Host {
@@ -216,6 +216,32 @@ impl Host {
             }
             DeleteDC(dc);
             ReleaseDC(null_mut(), screen);
+        }
+    }
+    pub fn front(&self, i: usize) {
+        unsafe {
+            SetWindowPos(
+                self.panels[i],
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+    pub fn move_panel(&mut self, i: usize, r: Rect) {
+        unsafe {
+            SetWindowPos(
+                self.panels[i],
+                null_mut(),
+                r.x.round() as i32,
+                r.y.round() as i32,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
         }
     }
     pub fn hide(&self, i: usize) {

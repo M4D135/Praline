@@ -392,7 +392,7 @@ dependencies = [
 
 [[package]]
 name = "praline"
-version = "1.2.2"
+version = "1.2.3"
 dependencies = [
  "ab_glyph",
  "block",
@@ -410,7 +410,7 @@ dependencies = [
 
 [[package]]
 name = "praline-ferro"
-version = "1.2.2"
+version = "1.2.3"
 dependencies = [
  "ferro",
  "ferro-rendu",

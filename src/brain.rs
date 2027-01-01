@@ -37,6 +37,8 @@ pub enum Act {
     Groom,
 }
 use Act::*;
+// The same order is used by the dashboard and by the slow emotional response.
+pub const WISHES: [Act; 8] = [Eat, Drink, Sleep, Cuddle, Play, Walk, Explore, Rub];
 impl Act {
     pub fn label(self) -> &'static str {
         ACTIONS[self as usize]
@@ -307,6 +309,14 @@ pub fn cue_name(c: &str) -> &str {
         "motion" => "Écran",
         "fall" => "Lâcher",
         "lost" => "Appui perdu",
+        "hunger" => "Faim",
+        "thirst" => "Soif",
+        "tired" => "Fatigue",
+        "company" => "Besoin de contact",
+        "game" => "Envie de jouer",
+        "wander" => "Envie de marcher",
+        "explore" => "Curiosité",
+        "mark" => "Envie de marquer",
         _ => "Promenade",
     }
 }
@@ -585,6 +595,31 @@ impl Brain {
     }
 }
 impl Cat {
+    pub fn wishes(&self) -> [f32; WISHES.len()] {
+        let d = self.needs.drives;
+        [
+            1. - self.needs.food,
+            1. - self.needs.water,
+            1. - self.energy,
+            d.company,
+            d.play,
+            d.wander,
+            d.explore,
+            d.mark,
+        ]
+    }
+
+    // The score also contains an indirect, nonlinear recurrent term. These
+    // are only the direct signed contributions, with the current learned gain.
+    pub fn emotion_influences(&self, action: Act) -> [f32; 8] {
+        let gain = self
+            .needs
+            .memory
+            .policy
+            .get(action as usize)
+            .map_or(1., |row| row[2]);
+        self.affect.components(action).map(|v| gain * v)
+    }
     pub fn restore_profile(&mut self, seed: u64, traits: [f32; 3], female: bool) {
         let fresh = self.needs.memory.traits.iter().all(|&x| x == 0.);
         self.restore(seed, traits);
@@ -637,7 +672,6 @@ impl Cat {
                 self.call_trace = None;
             }
         }
-        self.affect.tick(dt, self.trust);
         self.needs.drives.tick(dt, self.needs.memory.traits, sleep);
         let d = dt * (1. + effort * 0.55);
         self.bond.elapse(dt as f64);
@@ -660,6 +694,7 @@ impl Cat {
         self.stimulation = (self.stimulation - dt * 0.046 - unwind * 0.028).max(0.);
         // A series of gentle strokes can be enough even when none is irritating.
         self.touch_load *= (-dt / 48. - unwind / 30.).exp();
+        self.affect.tick(dt, self.trust, self.wishes());
     }
     pub fn learn(&mut self, reward: f32) {
         let b = &mut self.needs.memory;
@@ -810,16 +845,11 @@ impl Cat {
                 Ask => (f.max(w) - 0.65).max(0.) * 3.,
                 _ => 0.,
             };
-            let [joy, trust, fear, surprise, sadness, disgust, anger, anticipation] =
-                self.affect.levels;
-            let feeling = match a {
-                Play => 0.34 * joy + 0.19 * anticipation - 1.1 * fear - anger,
-                Look => 0.45 * surprise + 0.22 * fear,
-                Sleep => 0.46 * sadness,
-                Cuddle => 0.36 * trust - 2.45 * self.affect.wary() - 0.86 * disgust,
-                Leave if !natural => 1.43 * fear + 0.78 * disgust + 0.6 * anger,
-                Hiss => 2.25 * anger,
-                _ => 0.,
+            // Walking off a ledge is distinct from escaping a touch.
+            let feeling = if natural && a == Leave {
+                0.
+            } else {
+                self.affect.components(a).iter().sum()
             };
             let row = a as usize;
             features[row] = [prior, urge, feeling, safe, contact, e.lived[2]];
@@ -993,6 +1023,60 @@ mod tests {
 #[cfg(test)]
 mod motivation_tests {
     use super::*;
+    #[test]
+    fn reported_emotion_contributions_are_the_learned_score_term() {
+        let mut c = Cat::default();
+        c.restore(84, [1.; 3]);
+        c.affect.levels = [0.71, 0.63, 0.88, 0.36, 0.18, 0.39, 0.93, 0.49];
+        for action in WISHES {
+            // Isolate this feature from the recurrent output and other priors.
+            let row = action as usize;
+            c.needs.memory.output[row].fill(0.);
+            c.needs.memory.policy[row] = [0., 0., 1.27, 0., 0., 0.];
+            c.choose("pointer", 0.7, 0.8, &[action]);
+            let parts = c.emotion_influences(action);
+            assert!(parts.iter().any(|v| v.abs() > 0.01));
+            let (_, score) = c.needs.memory.ranked[0];
+            assert!((parts.iter().sum::<f32>() - score).abs() < 1e-5);
+        }
+        let v = c.emotion_influences(Cuddle);
+        assert!(v[1] > 0. && v[5] < 0.);
+        assert!((v[2] + v[6] + 1.27 * 2.45).abs() < 1e-5);
+    }
+
+    #[test]
+    fn needs_set_bounded_moods_without_fabricating_experiences() {
+        let mut c = Cat::default();
+        c.restore(100, [1.; 3]);
+        c.tick(3., 0., false);
+        assert_eq!(c.affect.levels[7], 0.);
+        assert_eq!(c.affect.levels[4], 0.);
+        c.needs.food = 0.;
+        c.needs.drives.company = 1.;
+        c.tick(60., 0., false);
+        assert_eq!(c.affect.causes[7], "hunger");
+        assert_eq!(c.affect.causes[4], "company");
+        assert!(c.emotion_influences(Eat)[7] > 0.);
+        let mut fine = c.clone();
+        c.tick(60., 0., false);
+        for _ in 0..3600 {
+            fine.tick(1. / 60., 0., false);
+        }
+        for (i, limit) in [(7, 0.29), (4, 0.16)] {
+            assert!(c.affect.levels[i] <= limit);
+            assert!((fine.affect.levels[i] - c.affect.levels[i]).abs() < 0.001);
+        }
+        c.affect.pulse(7, 0.92, "laser");
+        c.tick(1., 0., false);
+        assert_eq!(c.affect.causes[7], "laser");
+        c.needs.food = 1.;
+        c.needs.drives = Drives::default();
+        c.tick(150., 0., true);
+        assert!(c.affect.levels[7] < 0.005 && c.affect.levels[4] < 0.005);
+        assert!(c.affect.causes[7].is_empty() && c.affect.causes[4].is_empty());
+        assert_eq!(fine.needs.memory.count, 0);
+    }
+
     #[test]
     fn relief_is_gradual_and_survives_restart() {
         let mut d = Drives {

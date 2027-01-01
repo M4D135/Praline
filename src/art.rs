@@ -312,6 +312,8 @@ impl Actor {
         if matches!(
             clip,
             "walk"
+                | "run"
+                | "sprint"
                 | "stalk"
                 | "idle"
                 | "look"
@@ -326,8 +328,6 @@ impl Actor {
                 | "turn"
         ) {
             crate::limbs::gait::place(m, self.short, clip, t, self.stride, self.motion);
-        } else if matches!(clip, "run" | "sprint") {
-            crate::limbs::gait::gallop(m, self.short, t, self.stride);
         } else {
             crate::limbs::solve(
                 m,

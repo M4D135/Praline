@@ -8,6 +8,7 @@ mod bench;
 mod bond;
 mod brain;
 mod depth;
+mod desk;
 mod gesture;
 mod life;
 mod limbs;
@@ -416,6 +417,26 @@ fn preview(root: &Path, library: &Path, cats: &[Profile]) -> Result<(), String> 
             .save(format!("work/ax-fix/ui{i}.png"))
             .unwrap()
     }
+    ui.tab = 7;
+    ui.draw(&l, cats, -1);
+    assert!(matches!(ui.hit(195., 75.), Some(Cmd::Tab(9))));
+    assert!(matches!(ui.hit(252., 28.), Some(Cmd::Detach)));
+    assert!(matches!(ui.hit(352., 575.), Some(Cmd::Mosaic)));
+    assert!(matches!(ui.hit(93., 332.), Some(Cmd::Wish(4))));
+    ui.floating = true;
+    ui.detached = 63;
+    ui.emotion = Some(7);
+    let mut canvas = ui::Canvas::default();
+    for (tab, name) in ui::TABS {
+        ui.tab = tab;
+        ui.render(&mut canvas, &l, cats, -1);
+        assert!(matches!(canvas.hit(tab, 375., 73.), Some(Cmd::Close)));
+        assert!(matches!(canvas.hit(tab, 355., 574.), Some(Cmd::AttachAll)));
+        if tab == 9 {
+            assert!(matches!(canvas.hit(9, 83., 212.), Some(Cmd::Emotion(7))));
+        }
+        canvas.img.save(format!("work/ax-fix/{name}.png")).unwrap();
+    }
     Ok(())
 }
 fn run() -> Result<(), String> {
@@ -505,8 +526,7 @@ fn run() -> Result<(), String> {
         ui.tab = 3;
         show_brain = true;
     }
-    let mut menu = None;
-    let mut drag = None::<[f32; 2]>;
+    let mut desk = desk::Desk::new(&l.cfg, host.area, ui.tab);
     let observe = std::env::args().skip_while(|a| a != "--observe").nth(1);
     let mut report = observe
         .as_ref()
@@ -523,7 +543,7 @@ fn run() -> Result<(), String> {
     let mut wall_clock = now();
     let mut next_scan = 0.;
     let mut suspended = false;
-    let mut next_ui = 0.;
+
     let mut next_save = 0.;
     let start = Instant::now();
     let mut previous = 0.;
@@ -567,11 +587,10 @@ fn run() -> Result<(), String> {
                     if report.is_none() {
                         persist(&mut l);
                     }
-                    for i in 0..3 {
+                    for i in 0..2 {
                         host.hide(i);
                     }
-                    menu = None;
-                    drag = None;
+                    desk.suspend(&host);
                     pet = false;
                     displayed = None;
                     if l.held {
@@ -590,7 +609,7 @@ fn run() -> Result<(), String> {
                 if !l.pause && report.is_none() {
                     l.cat.absent((wall_clock - l.cat.date).max(0.));
                 }
-                next_ui = 0.;
+                desk.invalidate();
                 suspended = false;
             }
             if t >= next_scan {
@@ -611,177 +630,134 @@ fn run() -> Result<(), String> {
                 l.scan(host.area, edges);
                 next_scan = t + if l.depth.climb.is_some() { 0.16 } else { 0.53 };
             }
-            if toggle {
-                drag = None;
-                if menu.take().is_some() {
-                    host.hide(2)
-                } else {
-                    let ar = host.area;
-                    let origin = l.cfg.panel.unwrap_or([
-                        x - ui::W * 0.5,
-                        if y < ar.y + ar.h * 0.5 {
-                            ar.y + 9.
-                        } else {
-                            ar.bottom() - ui::H - 9.
-                        },
-                    ]);
-                    menu = Some(ui::panel(ar, origin));
-                    next_ui = 0.;
-                }
+            let was_dragging = desk.dragging();
+            let (consumed, command) =
+                desk.input(&mut l.cfg, host.area, [x, y], buttons, down, toggle);
+            if down & 1 != 0 && consumed || was_dragging && !desk.dragging() {
+                next_save = 0.;
             }
-            if buttons & 1 == 0 {
-                drag = None;
-            }
-            let mut consumed = toggle;
-            if let Some(mut r) = menu {
-                let previous_panel = r;
-                r = ui::panel(host.area, [r.x, r.y]);
-                if let Some([dx, dy]) = drag {
-                    r = ui::panel(host.area, [x - dx, y - dy]);
-                    l.cfg.panel = Some([r.x, r.y]);
-                }
-                menu = Some(r);
-                consumed |= drag.is_some() || r.contains(x, y);
-                if down & 1 != 0 && !toggle && r.contains(x, y) {
-                    let px = (x - r.x) * ui::W / r.w;
-                    let py = (y - r.y) * ui::H / r.h;
-                    if py < 53. && px < 318. {
-                        drag = Some([x - r.x, y - r.y]);
-                    } else if let Some(cmd) = ui.hit(px, py) {
-                        match cmd {
-                            Cmd::Tab(i) => {
-                                ui.tab = i;
-                                ui.preference = None;
-                                ui.emotion = None;
-                                ui.history(0)
-                            }
-                            #[cfg(target_os = "macos")]
-                            Cmd::Update => ui.updates.start(),
-                            Cmd::History(i) => ui.history(i),
-                            Cmd::Preference(i) => ui.preference = Some(i),
-                            Cmd::Emotion(i) => {
-                                ui.emotion = if ui.emotion == Some(i) { None } else { Some(i) }
-                            }
-                            Cmd::Page(n) => ui.flip(n),
-                            Cmd::Pause => {
-                                l.pause = !l.pause;
-                                if l.pause {
-                                    host.silence();
-                                    l.sound = None;
-                                }
-                            }
-                            Cmd::Quit => {
-                                if report.is_none() {
-                                    persist(&mut l);
-                                    if l.save_error {
-                                        return Ok(false);
-                                    }
-                                }
-                                return Ok(true);
-                            }
-                            Cmd::Close => {
-                                menu = None;
-                                host.hide(2)
-                            }
-                            Cmd::Call => l.call_from_panel(r),
-                            Cmd::Recall => {
-                                l.recall();
-                            }
-                            Cmd::Select(i, female) => {
-                                if index == i && female == l.cfg.female {
-                                    ui.tab = 0;
-                                    return Ok(false);
-                                }
-                                let new = Actor::load(&root, &library, &cats[i])?;
-                                host.silence();
-                                if report.is_none() {
-                                    persist(&mut l);
-                                    if l.save_error {
-                                        return Ok(false);
-                                    }
-                                }
-                                index = i;
-                                a = new;
-                                let mut cfg = l.cfg.clone();
-                                cfg.id = cats[i].id.clone();
-                                cfg.female = female;
-                                let mut next = Life::new(load(&cats[i], female)?, cfg, host.area);
-                                next.x = l.x;
-                                next.y = l.y;
-                                next.ground = l.ground;
-                                next.dir = l.dir;
-                                next.scan(host.area, l.edges.clone());
-                                l = next;
-                                ui.portrait(i, &mut a, l.cfg.female, l.cat.bond.condition as f32);
-                                l.sound = Some("Miaou");
-                                pet = false;
-                                host.hide(1);
-                                ui.tab = 0;
-                            }
-                            Cmd::Size(s) => {
-                                l.cfg.size = s;
-                            }
-                            Cmd::Feed(c) => {
-                                l.offer(c, cats[index].body == "Roux");
-                            }
-                            #[cfg(target_os = "macos")]
-                            Cmd::Grant => {
-                                menu = None;
-                                host.hide(2);
-                                platform::prompt();
-                            }
-                            Cmd::Toy(i) => {
-                                l.cfg.toy = i;
-                                l.ball = [l.x + 70. * l.cfg.size, l.y - 85.];
-                                l.speed = [-66., 0.];
-                                host.hide(1);
-                            }
-                            Cmd::Toggle(k) => match k {
-                                5 => l.cfg.auto_check ^= true,
-                                0 => l.cfg.desktop ^= true,
-                                1 => l.cfg.windows ^= true,
-                                2 => {
-                                    l.cfg.inside ^= true;
-                                    if l.cfg.inside {
-                                        platform::prompt()
-                                    }
-                                }
-                                #[cfg(target_os = "macos")]
-                                4 => {
-                                    l.cfg.motion ^= true;
-                                    if l.cfg.motion {
-                                        motion::request();
-                                    } else {
-                                        l.motion_ready = false;
-                                    }
-                                }
-                                3 => {
-                                    l.toggle_sound();
-                                    if !l.cfg.sound {
-                                        host.silence();
-                                    }
-                                }
-                                _ => (),
-                            },
-                        }
-                        next_ui = 0.;
-                        next_scan = 0.;
-                        next_save = 0.;
+            if let Some((window, r, cmd)) = command {
+                match cmd {
+                    Cmd::Tab(_)
+                    | Cmd::Zoom(_)
+                    | Cmd::Detach
+                    | Cmd::AttachAll
+                    | Cmd::Mosaic
+                    | Cmd::Close => {
+                        unreachable!()
                     }
+                    Cmd::Wish(i) => {
+                        ui.wish = (ui.wish != Some(i)).then_some(i);
+                        ui.emotion = None;
+                    }
+                    #[cfg(target_os = "macos")]
+                    Cmd::Update => ui.updates.start(),
+                    Cmd::History(i) => ui.history(i),
+                    Cmd::Preference(i) => ui.preference = Some(i),
+                    Cmd::Emotion(i) => {
+                        ui.emotion = (ui.emotion != Some(i)).then_some(i);
+                    }
+                    Cmd::Page(n) => ui.flip(n),
+                    Cmd::Pause => {
+                        l.pause = !l.pause;
+                        if l.pause {
+                            host.silence();
+                            l.sound = None;
+                        }
+                    }
+                    Cmd::Quit => {
+                        if report.is_none() {
+                            persist(&mut l);
+                            if l.save_error {
+                                return Ok(false);
+                            }
+                        }
+                        return Ok(true);
+                    }
+
+                    Cmd::Call => l.call_from_panel(r),
+                    Cmd::Recall => {
+                        l.recall();
+                    }
+                    Cmd::Select(i, female) => {
+                        if index == i && female == l.cfg.female {
+                            desk.selected(window);
+                            return Ok(false);
+                        }
+                        let new = Actor::load(&root, &library, &cats[i])?;
+                        host.silence();
+                        if report.is_none() {
+                            persist(&mut l);
+                            if l.save_error {
+                                return Ok(false);
+                            }
+                        }
+                        index = i;
+                        a = new;
+                        let mut cfg = l.cfg.clone();
+                        cfg.id = cats[i].id.clone();
+                        cfg.female = female;
+                        let mut next = Life::new(load(&cats[i], female)?, cfg, host.area);
+                        next.x = l.x;
+                        next.y = l.y;
+                        next.ground = l.ground;
+                        next.dir = l.dir;
+                        next.scan(host.area, l.edges.clone());
+                        l = next;
+                        ui.portrait(i, &mut a, l.cfg.female, l.cat.bond.condition as f32);
+                        l.sound = Some("Miaou");
+                        pet = false;
+                        host.hide(1);
+                        desk.selected(window);
+                    }
+                    Cmd::Size(s) => {
+                        l.cfg.size = s;
+                    }
+                    Cmd::Feed(c) => {
+                        l.offer(c, cats[index].body == "Roux");
+                    }
+                    #[cfg(target_os = "macos")]
+                    Cmd::Grant => {
+                        desk.close(window, &mut l.cfg);
+                        platform::prompt();
+                    }
+                    Cmd::Toy(i) => {
+                        l.cfg.toy = i;
+                        l.ball = [l.x + 70. * l.cfg.size, l.y - 85.];
+                        l.speed = [-66., 0.];
+                        host.hide(1);
+                    }
+                    Cmd::Toggle(k) => match k {
+                        5 => l.cfg.auto_check ^= true,
+                        0 => l.cfg.desktop ^= true,
+                        1 => l.cfg.windows ^= true,
+                        2 => {
+                            l.cfg.inside ^= true;
+                            if l.cfg.inside {
+                                platform::prompt()
+                            }
+                        }
+                        #[cfg(target_os = "macos")]
+                        4 => {
+                            l.cfg.motion ^= true;
+                            if l.cfg.motion {
+                                motion::request();
+                            } else {
+                                l.motion_ready = false;
+                            }
+                        }
+                        3 => {
+                            l.toggle_sound();
+                            if !l.cfg.sound {
+                                host.silence();
+                            }
+                        }
+                        _ => (),
+                    },
                 }
-                if menu.is_some() && t >= next_ui {
-                    host.paint(2, r, ui.draw(&l, &cats, host.count), true);
-                    next_ui = t + if matches!(ui.tab, 1 | 9) {
-                        0.16
-                    } else if ui.tab == 3 {
-                        0.65
-                    } else {
-                        0.38
-                    };
-                } else if menu.is_some() && previous_panel != r {
-                    host.paint(2, r, ui.image(), true);
-                }
+                next_scan = 0.;
             }
+            desk.paint(&mut ui, &mut host, &l, &cats, t);
             let hit = displayed
                 .as_ref()
                 .is_some_and(|(r, img)| fur(img, *r, x, y));
@@ -818,7 +794,7 @@ fn run() -> Result<(), String> {
                         l.variant,
                         host.count,
                         l.ground.y.round() as i32,
-                        menu.map(|r| (r.x as i32, r.y as i32)),
+                        desk.main().map(|r| (r.x as i32, r.y as i32)),
                         pet,
                     );
                     if prior != Some(info) {
@@ -919,7 +895,7 @@ fn run() -> Result<(), String> {
         if done {
             break;
         }
-        let period = if drag.is_some() {
+        let period = if desk.dragging() {
             1. / 60.
         } else if suspended {
             0.6

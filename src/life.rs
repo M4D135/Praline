@@ -18,6 +18,8 @@ pub struct Settings {
     pub motion: bool,
     pub auto_check: bool,
     pub panel: Option<[f32; 2]>,
+    pub frames: [Option<[f32; 3]>; 6],
+    pub floating: u8,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -33,6 +35,8 @@ impl Default for Settings {
             motion: false,
             auto_check: true,
             panel: None,
+            frames: [None; 6],
+            floating: 0,
         }
     }
 }
@@ -320,8 +324,8 @@ impl Life {
         let d = (dest - self.x).abs() / s;
         if d > 4. {
             let speed = match clip {
-                "sprint" => 245.,
-                "run" => 181.,
+                "sprint" => 358.,
+                "run" => 274.,
                 "stalk" => 52.,
                 _ => 97.,
             };
