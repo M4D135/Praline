@@ -19,7 +19,6 @@ pub struct Profile {
     color: u32,
     eyes: u32,
     pattern: u32,
-    ears: u32,
 }
 pub fn catalog(root: &Path) -> Result<Vec<Profile>, String> {
     let cats: Vec<Profile> =
@@ -52,6 +51,9 @@ pub struct Actor {
     poses: Vec<f32>,
     last: String,
     previous_phase: f32,
+    motion: crate::limbs::Accent,
+    motion_rng: fastrand::Rng,
+    warmth: f32,
     target: [f32; 2],
     mix: f32,
     from: [f32; 928],
@@ -90,7 +92,7 @@ impl Actor {
             return Err("Profil incomplet".into());
         }
         let morph = |i: usize| f32::from_le_bytes(shape[i * 4..i * 4 + 4].try_into().unwrap());
-        for (j, rgb, w) in [(928, p.color, p.pattern), (932, p.eyes, p.ears)] {
+        for (j, rgb, w) in [(928, p.color, p.pattern), (932, p.eyes, 0)] {
             for i in 0..3 {
                 m[j + i] = ((rgb >> (16 - 8 * i)) & 255) as f32 / 255.
             }
@@ -134,6 +136,9 @@ impl Actor {
                 poses,
                 last: String::new(),
                 previous_phase: 0.,
+                motion: Default::default(),
+                motion_rng: fastrand::Rng::new(),
+                warmth: 0.6,
                 target: [48., 44.],
                 mix: 1.,
                 from: [0.; 928],
@@ -146,6 +151,10 @@ impl Actor {
                 grip: [0.; 2],
             })
         }
+    }
+    pub fn character(&mut self, female: bool, warmth: f32) {
+        self.m[935] = if female { -1. } else { 1. };
+        self.warmth = warmth.clamp(0., 1.);
     }
     pub fn frame(
         &mut self,
@@ -184,6 +193,7 @@ impl Actor {
             && matches!(clip, "arch" | "nuzzle" | "recoil" | "flick" | "belly");
         self.previous_phase = t;
         if self.last != clip || restart {
+            self.motion = crate::limbs::Accent::sample(&mut self.motion_rng, self.warmth);
             self.from.copy_from_slice(&self.m[..928]);
             self.mix = if self.last.is_empty()
                 || self.last == "turn"
@@ -199,6 +209,8 @@ impl Actor {
             + dt / match clip {
                 "jump" | "bound" | "land" => 0.076,
                 "turn" | "swat" | "launch" | "catch" => 0.10,
+                "wriggle" | "curl" => 0.29,
+                "arch" | "nuzzle" => 0.26,
                 _ => 0.18,
             })
         .min(1.);
@@ -232,14 +244,22 @@ impl Actor {
             Vec3::new(-0.065, 0.019, 0.376)
         };
         let start = self.clips["idle"][0] * 928;
-        crate::limbs::expression(m, clip, t, variant, aim);
+        crate::limbs::expression(m, clip, t, variant, aim, self.motion);
         if matches!(clip, "look" | "idle" | "walk" | "sniff") {
             let clock = m[937];
             let phase = (0.94 * clock + 1.32 * (clock * 0.29).sin() + 2.8).cos();
             let blink = ((phase - 0.987) / 0.013).clamp(0., 1.);
             m[918] = (m[918] * (1. - f)).max(blink * blink * f);
         }
-        crate::limbs::solve(m, &self.poses[start..], self.short, clip, t, variant, aim);
+        crate::limbs::solve(
+            m,
+            &self.poses[start..],
+            self.short,
+            clip,
+            t,
+            variant,
+            (aim, self.motion),
+        );
         if f < 1. {
             crate::limbs::transition(&self.from, m, f)
         }
@@ -254,6 +274,30 @@ impl Actor {
                     * bone(m, i);
                 m[i * 16..][..16].copy_from_slice(&moved.to_cols_array());
             }
+        }
+        let pads = if self.short {
+            [
+                (5, Vec3::new(0.081, 0.004, -0.072)),
+                (10, Vec3::new(-0.077, 0.009, -0.024)),
+                (20, Vec3::new(0.064, 0.007, 0.385)),
+                (26, Vec3::new(-0.059, 0.009, 0.394)),
+            ]
+        } else {
+            [
+                (6, Vec3::new(0.078, 0.005, -0.094)),
+                (11, Vec3::new(-0.096, 0.008, -0.023)),
+                (21, Vec3::new(0.059, 0.007, 0.348)),
+                (27, Vec3::new(-0.065, 0.009, 0.366)),
+            ]
+        };
+        // Through take-off and landing the lowest pad fixes the ground plane.
+        // Do not let a strand or a swinging tail act as a fifth leg.
+        if matches!(clip, "launch" | "land") {
+            let contact = pads
+                .iter()
+                .map(|&(i, p)| up.dot(bone(m, i).transform_point3(p)))
+                .fold(f32::INFINITY, f32::min);
+            m[920] = m[920].max(contact - 0.007);
         }
         assert!(
             unsafe { (self.draw)(self.scene, m.as_ptr(), self.buf.as_mut_ptr()) },
@@ -306,21 +350,7 @@ impl Actor {
             ]
         };
         self.paw = point(foot, tip);
-        self.pads = if self.short {
-            [
-                point(5, Vec3::new(0.081, 0.004, -0.072)),
-                point(10, Vec3::new(-0.077, 0.009, -0.024)),
-                point(20, Vec3::new(0.064, 0.007, 0.385)),
-                point(26, Vec3::new(-0.059, 0.009, 0.394)),
-            ]
-        } else {
-            [
-                point(6, Vec3::new(0.078, 0.005, -0.094)),
-                point(11, Vec3::new(-0.096, 0.008, -0.023)),
-                point(21, Vec3::new(0.059, 0.007, 0.348)),
-                point(27, Vec3::new(-0.065, 0.009, 0.366)),
-            ]
-        };
+        self.pads = pads.map(|(i, p)| point(i, p));
         self.grip = point(15, Vec3::new(0., 0.491, 0.316));
         self.muzzle = point(55, crate::limbs::muzzle(self.short));
         let start = x0.max(-dx);

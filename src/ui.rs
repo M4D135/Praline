@@ -32,7 +32,7 @@ pub enum Cmd {
     Recall,
     Call,
     Feed(&'static str),
-    Select(usize),
+    Select(usize, bool),
     Page(usize),
     Size(f32),
     Toggle(usize),
@@ -76,6 +76,21 @@ pub fn panel(area: Rect, [x, y]: [f32; 2]) -> Rect {
     )
 }
 impl Ui {
+    pub fn portrait(&mut self, i: usize, actor: &mut crate::art::Actor, female: bool) {
+        actor.character(female, 0.6);
+        let frame = actor.frame("idle", 0.46, 0, 1., [36., 57.]);
+        let mut portrait = small(&frame, 238, 178);
+        // FERRO returns premultiplied RGBA. imageops::overlay expects straight alpha.
+        for pixel in portrait.pixels_mut() {
+            let a = pixel[3] as u16;
+            if a > 0 && a < 255 {
+                for c in 0..3 {
+                    pixel[c] = (pixel[c] as u16 * 255 / a).min(255) as u8;
+                }
+            }
+        }
+        self.portraits[i] = portrait;
+    }
     pub fn image(&self) -> &RgbaImage {
         &self.img
     }
@@ -426,6 +441,15 @@ impl Ui {
                 "Échec de sauvegarde"
             } else if life.pause {
                 "En pause"
+            } else if life.has_mint() {
+                match life.active.clip {
+                    "wriggle" | "curl" | "uncurl" => "Roulade dans l’herbe",
+                    "nose" | "rub" | "walk" | "catch" => "Découvre la cataire",
+                    "alert" => "Aux aguets",
+                    _ => "Quart d’heure de folie",
+                }
+            } else if n.cooldown > 64. && matches!(life.active.clip, "loaf" | "settle" | "rise") {
+                "Retour au calme"
             } else if cat.affect.wary() > 0.33 {
                 "Méfiant"
             } else {
@@ -467,9 +491,18 @@ impl Ui {
                 imageops::overlay(&mut self.img, &self.portraits[id], 54, 239);
                 self.buttons
                     .push((Rect::new(21., 108., 440., 116.), Tab(4)));
-                self.text(153, 123, 20, INK, &cats[id].title, true, 189);
+                self.text(
+                    153,
+                    123,
+                    20,
+                    INK,
+                    &format!("{}  ›", cats[id].title),
+                    true,
+                    195,
+                );
                 self.text(153, 152, 15, SUB, &cats[id].description, false, 190);
-                self.btn([153, 179, 161, 31], "Choisir un chat", Tab(4), false);
+                self.btn([153, 179, 84, 31], "Mâle", Select(id, false), !cfg.female);
+                self.btn([242, 179, 97, 31], "Femelle", Select(id, true), cfg.female);
                 self.flower(405, 154, 38, &cat.affect.levels, None);
                 self.text(369, 197, 14, INK, "Émotions ›", true, 82);
                 self.buttons
@@ -491,9 +524,16 @@ impl Ui {
                     self.buttons
                         .push((Rect::new(x as f32, 349., 143., 118.), Feed(k)));
                     if let Some(icon) = self.bowls.get(i) {
-                        imageops::overlay(&mut self.img, icon, x as i64 * 2 + 46, 703);
+                        imageops::overlay(
+                            &mut self.img,
+                            icon,
+                            x as i64 * 2 + (286 - icon.width() as i64) / 2,
+                            703 + (128 - icon.height() as i64) / 2,
+                        );
                     }
-                    let label = if i == 2 && n.cooldown > 0. {
+                    let label = if i == 2 && life.has_mint() {
+                        "En cours".to_string()
+                    } else if i == 2 && n.cooldown > 0. {
                         format!("{:.0} s", n.cooldown.ceil())
                     } else {
                         t.to_string()
@@ -1142,8 +1182,10 @@ impl Ui {
                         (y * 2 + 4) as i64,
                     );
                     self.text(x + 9, y + 96, 13, INK, &c.title, true, 126);
-                    self.buttons
-                        .push((Rect::new(x as f32, y as f32, 143., 122.), Select(pos)));
+                    self.buttons.push((
+                        Rect::new(x as f32, y as f32, 143., 122.),
+                        Select(pos, cfg.female),
+                    ));
                 }
                 let pages = cats.len().div_ceil(9);
                 self.btn(

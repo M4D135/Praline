@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 pub struct Settings {
     pub id: String,
+    pub female: bool,
     pub size: f32,
     pub sound: bool,
     pub desktop: bool,
@@ -21,6 +22,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             id: "Maine".into(),
+            female: false,
             size: 1.6,
             sound: true,
             desktop: true,
@@ -75,6 +77,8 @@ pub struct Life {
     next_ask: f32,
     stroke: Stroke,
     styles: [Variety; 6],
+    mint_styles: Variety,
+    mint_style: usize,
     last_pet: f32,
     call: Call,
     next_call: f32,
@@ -151,6 +155,8 @@ impl Life {
             next_ask: 25.,
             stroke: Stroke::default(),
             styles: Default::default(),
+            mint_styles: Default::default(),
+            mint_style: 0,
             last_pet: -10.,
             call: Call::default(),
             next_call: 0.,
@@ -392,7 +398,11 @@ impl Life {
         if matches!(m.clip, "arch" | "nuzzle" | "rub") {
             self.sound = Some("Ronron")
         }
-        if m.clip == "eager" {
+        if self.has_mint() && matches!(m.clip, "wriggle" | "launch") {
+            self.cat.affect.pulse(0, 0.91, "mint");
+            self.variant = self.mint_style;
+        }
+        if m.clip == "eager" || self.has_mint() && m.clip == "launch" {
             self.sound = Some("Miaou")
         }
     }
@@ -593,7 +603,9 @@ impl Life {
                 let clip = if cue == "head" { "nuzzle" } else { "arch" };
                 self.wait(
                     clip,
-                    [1.34, 1.56, 1.16, 1.48, 1.74][v] + 0.24 * p - 0.18 * rapid,
+                    [1.34, 1.56, 1.16, 1.48, 1.74][v] + 0.24 * p - 0.18 * rapid
+                        + 0.38 * fastrand::f32()
+                        - 0.15,
                 );
                 0.75 - 0.47 * rapid
             }
@@ -636,6 +648,81 @@ impl Life {
         if act != Cuddle && self.active.clip == "nuzzle" {
             self.sound = None;
         }
+    }
+    pub fn has_mint(&self) -> bool {
+        matches!(self.food, Some(("mint", ..)))
+    }
+
+    fn catnip(&mut self, pos: f32, side: f32, roll: bool) {
+        let s = self.cfg.size;
+        let [curious, _, play, _, bold, _] = self.cat.needs.memory.traits;
+        let lively = self.cat.energy * (0.6 + 0.4 * play);
+        let style = self.mint_styles.weighted([
+            if roll { 1. } else { 0.3 },
+            lively,
+            curious,
+            if roll { bold } else { 1. },
+            play,
+        ]);
+        self.mint_style = style;
+        self.variant = style;
+        let edge = self.ground;
+        // A low ledge is fine for a roll. Leave space above the ears for a hop.
+        let high = (edge.y - self.area.y) / s;
+        let can_hop = high > 117.;
+        let ahead = edge.at(pos + side * (40. + 27. * bold) * s, s);
+        let away = edge.at(pos - side * (82. + 96. * lively) * s, s);
+        let burst_first = matches!(style, 1 | 4);
+        self.wait("nose", 0.48 + 0.26 * curious);
+        if matches!(style, 2..=4) {
+            self.wait("catch", 0.48 + 0.21 * (1. - play));
+        }
+        self.wait("rub", 0.85 + 0.29 * fastrand::f32());
+        if !burst_first {
+            self.roll_in_mint(lively, pos, side);
+        }
+        self.wait("alert", 0.18 + 0.31 * fastrand::f32());
+        if can_hop {
+            self.wait("launch", 0.20 + 0.08 * (1. - bold));
+            self.push("bound", 0.42 + 0.085 * fastrand::f32(), ahead, edge);
+            self.wait("land", 0.25);
+        }
+        let start = if can_hop { ahead } else { pos };
+        let distance = (start - away).abs() / s;
+        if distance > 36. {
+            self.wait("turn", 0.32);
+            self.push(
+                "sprint",
+                distance / (245. + 60. * lively) + 0.13,
+                away,
+                edge,
+            );
+            self.wait("alert", 0.21 + 0.35 * fastrand::f32());
+            if burst_first || style == 2 {
+                self.wait("turn", 0.33);
+                self.push("run", (pos - away).abs() / s / 208. + 0.12, pos, edge);
+            }
+        }
+        if burst_first {
+            self.roll_in_mint(lively, pos, side);
+        } else if style == 2 {
+            self.wait("nose", 0.68);
+        } else if style == 3 && can_hop {
+            self.wait("launch", 0.23);
+            self.push("bound", 0.39, away, edge);
+            self.wait("land", 0.28);
+        }
+        self.wait("nuzzle", 0.76);
+    }
+    fn roll_in_mint(&mut self, lively: f32, pos: f32, side: f32) {
+        // The chin retracts when the shoulders roll. Move the body into the
+        // patch so the cheek keeps brushing the leaves as the paws fold.
+        let contact = self
+            .ground
+            .at(pos + side * 15. * self.cfg.size, self.cfg.size);
+        self.push("curl", 0.79, contact, self.ground);
+        self.wait("wriggle", 2.80 - 0.76 * lively + 0.29 * fastrand::f32());
+        self.push("uncurl", 0.79, pos, self.ground);
     }
     pub fn offer(&mut self, cue: &'static str, short: bool) {
         if self.held || self.food.is_some() || cue == "mint" && self.cat.needs.cooldown > 0. {
@@ -704,16 +791,8 @@ impl Life {
         match act {
             Eat => self.wait("eat", 5.2),
             Drink => self.wait("drink", 6.),
-            Roll => {
-                self.wait("rub", 1.44);
-                self.wait("curl", 1.25);
-                self.wait("wriggle", 4.2)
-            }
-            _ => {
-                self.wait("rub", 3.1);
-                self.wait("settle", 1.4);
-                self.wait("loaf", 4.)
-            }
+            Roll | Rub => self.catnip(pos, side, act == Roll),
+            _ => unreachable!("unsupported meal"),
         }
         self.next();
     }
@@ -1031,6 +1110,12 @@ impl Life {
         point
     }
     pub fn aim_now(&self) -> [f32; 2] {
+        if let Some(("mint", x, _)) = self.food {
+            return [
+                ((x - self.x) * self.dir / self.cfg.size).clamp(-58., 58.),
+                9.,
+            ];
+        }
         if self.cat.needs.memory.pending.is_some() && self.cat.needs.memory.decision == Some(Play) {
             self.target()
         } else {
@@ -1038,7 +1123,8 @@ impl Life {
         }
     }
     pub fn contact(&mut self, paw: [f32; 2], sweep: crate::art::Sweep) {
-        if self.hit
+        if self.has_mint()
+            || self.hit
             || !matches!(self.pose().0, "swat" | "catch" | "reach")
             || !(0.225..=0.76).contains(&self.phase)
         {
@@ -1349,10 +1435,22 @@ impl Life {
                 _ => {
                     self.cat.needs.cooldown = 90.;
                     self.cat.stimulation = 0.;
+                    self.cat.touch_load *= 0.38;
+                    self.cat.needs.drives.play *= 0.22;
+                    self.cat.affect.pulse(0, 0.69, "mint");
+                    self.next_play = self.tick + 6.;
+                    self.wait("settle", 1.17);
+                    self.wait("loaf", 3.9 + fastrand::f32() * 3.);
+                    self.wait("rise", 1.05);
+                    self.sound = Some("Ronron");
                 }
             }
             self.cat.trust = (self.cat.trust + 0.015).min(1.);
             self.cat.learn(0.87);
+            if kind == "mint" {
+                self.next();
+                return;
+            }
         } else if playing && (matches!(clip, "swat" | "catch" | "reach") || self.bounce.is_some()) {
             self.cat.needs.drives.play *= if self.hit { 0.18 } else { 0.68 };
             self.bounce = None;
@@ -1412,6 +1510,9 @@ impl Life {
         }
         let t = self.phase;
         let prev = [self.x, self.y];
+        if self.has_mint() && matches!(clip, "curl" | "uncurl") {
+            self.x = self.start[0] + (m.x - self.start[0]) * t * t * (3. - 2. * t);
+        }
         if matches!(clip, "eat" | "drink") {
             let fill = |level: &mut f32| {
                 *level += (1. - *level) * (dt / (m.time * (1. - t) + dt)).clamp(0., 1.)
@@ -1502,6 +1603,18 @@ impl Life {
     }
     pub fn pose(&self) -> (&'static str, f32) {
         let c = self.active.clip;
+        if c == "nose" {
+            // Dip to the leaves, with a much shorter contact than drinking.
+            return ("drink", self.phase);
+        }
+        if c == "alert" {
+            return ("eager", self.phase * 0.52);
+        }
+        if c == "wriggle" {
+            let t = self.phase;
+            let k = (2. + (self.mint_style % 3) as f32) * std::f32::consts::TAU;
+            return (c, t - 0.82 * (k * t).sin() / k);
+        }
         if matches!(c, "rise" | "uncurl") {
             return (if c == "rise" { "settle" } else { "curl" }, 1. - self.phase);
         }

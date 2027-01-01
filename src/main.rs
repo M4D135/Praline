@@ -19,6 +19,7 @@ mod platform;
 mod platform;
 mod surface;
 mod ui;
+mod voice;
 use art::{Actor, Profile};
 use brain::{now, Cat};
 use image::{
@@ -94,10 +95,14 @@ fn read_cat(path: &Path) -> Result<Option<Cat>, String> {
         Err(e) => Err(format!("Sauvegarde inaccessible. {e}")),
     }
 }
+fn cat_file(id: &str, female: bool) -> PathBuf {
+    // Keep every existing profile at the original path, including its backup.
+    home().join(format!("{id}{}.json", if female { ".f" } else { "" }))
+}
 fn persist(l: &mut Life) {
     l.cat.date = now();
     l.cat.paused = l.pause;
-    let cat = save(&home().join(format!("{}.json", l.cfg.id)), &l.cat);
+    let cat = save(&cat_file(&l.cfg.id, l.cfg.female), &l.cat);
     let prefs = save(&home().join("preferences.json"), &l.cfg);
     l.save_error = match cat.and(prefs) {
         Ok(()) => false,
@@ -107,19 +112,22 @@ fn persist(l: &mut Life) {
         }
     };
 }
-fn load(p: &Profile) -> Result<Cat, String> {
-    let file = home().join(format!("{}.json", p.id));
+fn load(p: &Profile, female: bool) -> Result<Cat, String> {
+    let file = cat_file(&p.id, female);
     let mut c = match read_cat(&file)? {
         Some(c) => c,
         None => {
             #[cfg(target_os = "macos")]
-            let initial = platform::legacy(&p.id).and_then(|mut old| {
-                if let Some(obj) = old["needs"]["memory"].as_object_mut() {
-                    obj.remove("context");
-                    obj.remove("readout");
-                }
-                serde_json::from_value(old).ok()
-            });
+            let initial = (!female)
+                .then(|| platform::legacy(&p.id))
+                .flatten()
+                .and_then(|mut old| {
+                    if let Some(obj) = old["needs"]["memory"].as_object_mut() {
+                        obj.remove("context");
+                        obj.remove("readout");
+                    }
+                    serde_json::from_value(old).ok()
+                });
             #[cfg(target_os = "macos")]
             {
                 initial.unwrap_or_default()
@@ -130,7 +138,7 @@ fn load(p: &Profile) -> Result<Cat, String> {
             }
         }
     };
-    c.restore(fastrand::u64(..), [p.activity, p.affection, p.play]);
+    c.restore_profile(fastrand::u64(..), [p.activity, p.affection, p.play], female);
     Ok(c)
 }
 fn settings() -> Settings {
@@ -172,15 +180,45 @@ fn bowls(root: &Path, a: &Actor) -> Vec<RgbaImage> {
         imageops::overlay(&mut b, &a.bowl(wet, 1., 0., true), 0, 0);
         v.push(imageops::resize(&b, 188, 126, FilterType::Lanczos3))
     }
-    v.push(imageops::resize(
+    v.push(catnip(
         &image::open(root.join("Jouets/cataire-0.png"))
             .unwrap()
             .into_rgba8(),
-        149,
-        149,
-        FilterType::Lanczos3,
     ));
     v
+}
+// The accessory was exported on a square transparent canvas, with almost
+// half the image below its roots. Align the actual leaves to the pad plane.
+fn catnip(source: &RgbaImage) -> RgbaImage {
+    let (mut x0, mut y0, mut x1, mut y1) = (source.width(), source.height(), 0, 0);
+    for (x, y, _) in source.enumerate_pixels().filter(|(_, _, p)| p[3] > 45) {
+        x0 = x0.min(x);
+        y0 = y0.min(y);
+        x1 = x1.max(x);
+        y1 = y1.max(y);
+    }
+    let mut out = RgbaImage::new(144, 72);
+    if x0 > x1 || y0 > y1 {
+        return out;
+    }
+    for (x, y, p) in out.enumerate_pixels_mut() {
+        let d = ((x as f32 - 72.) / 67.).powi(2) + ((y as f32 - 64.) / 8.).powi(2);
+        *p = image::Rgba([26, 38, 19, (111. * (1. - d).max(0.).powi(2)) as u8]);
+    }
+    let crop = imageops::crop_imm(source, x0, y0, x1 - x0 + 1, y1 - y0 + 1).to_image();
+    let leaf = imageops::resize(&crop, 134, 64, FilterType::Lanczos3);
+    imageops::overlay(&mut out, &leaf, 5, 2);
+    out
+}
+fn mint_rect(l: &Life, bx: f32, by: f32) -> Rect {
+    let press = if matches!(l.active.clip, "nose" | "catch" | "rub") {
+        (l.phase * std::f32::consts::PI).sin().powi(2)
+    } else {
+        0.
+    };
+    let w = (42. + 3. * press) * l.cfg.size;
+    let h = (21. - 5. * press) * l.cfg.size;
+    Rect::new(bx - w * 0.5, by - h * 65. / 72., w, h)
 }
 fn fur(img: &RgbaImage, r: Rect, x: f32, y: f32) -> bool {
     let px = (x - r.x) * 576. / r.w;
@@ -194,6 +232,9 @@ fn pose(l: &mut Life, a: &mut Actor, dt: f32, pointer: [f32; 2]) -> (RgbaImage, 
     let s = l.cfg.size;
     let (clip, t) = l.pose();
     l.aim = l.aim_now();
+    let warmth =
+        0.36 + l.cat.trust * 0.47 + 0.38 * l.cat.needs.memory.traits[1] - 0.45 * l.cat.stimulation;
+    a.character(l.cfg.female, warmth);
     let mut cat = a.frame(clip, t, l.variant, dt, l.aim);
     l.contact(a.paw, a.sweep);
     if l.held {
@@ -206,7 +247,7 @@ fn pose(l: &mut Life, a: &mut Actor, dt: f32, pointer: [f32; 2]) -> (RgbaImage, 
     let mut out = RgbaImage::new(576, 432);
     if !l.held && !matches!(l.active.clip, "jump" | "fall" | "bound") {
         // A soft body shadow plus short contact shadows at the projected pads.
-        let resting = matches!(clip, "loaf" | "sleep" | "curl" | "settle");
+        let resting = matches!(clip, "loaf" | "sleep" | "curl" | "settle" | "wriggle");
         for y in 381..405 {
             for x in 48..528 {
                 let u = (x as f32 - 288.) * l.dir / 3.;
@@ -267,6 +308,7 @@ fn pose(l: &mut Life, a: &mut Actor, dt: f32, pointer: [f32; 2]) -> (RgbaImage, 
     (out, r)
 }
 fn preview(root: &Path, library: &Path, cats: &[Profile]) -> Result<(), String> {
+    fastrand::seed(514);
     fs::create_dir_all("work/ax-fix").map_err(|e| e.to_string())?;
     let mut cat = Cat::default();
     cat.restore(42, [1.05, 1.02, 1.2]);
@@ -274,6 +316,7 @@ fn preview(root: &Path, library: &Path, cats: &[Profile]) -> Result<(), String> 
         cat,
         Settings {
             id: "Roux".into(),
+            female: std::env::args().any(|a| a == "--female"),
             ..Default::default()
         },
         Rect::new(0., 35., 1710., 989.),
@@ -309,7 +352,12 @@ fn preview(root: &Path, library: &Path, cats: &[Profile]) -> Result<(), String> 
             }
         }
         if p.id == "Roux" {
-            ui.bowls = bowls(root, &actor)
+            ui.bowls = bowls(root, &actor);
+            ui.portrait(
+                cats.iter().position(|c| c.id == p.id).unwrap(),
+                &mut actor,
+                l.cfg.female,
+            );
         }
         println!("{} · {} rendus", p.id, clips.len());
     }
@@ -335,6 +383,10 @@ fn preview(root: &Path, library: &Path, cats: &[Profile]) -> Result<(), String> 
         b.attempts += 1;
     }
     l.cat.affect.pulse(7, 0.75, "laser");
+    ui.draw(&l, cats, -1);
+    assert!(matches!(ui.hit(182., 191.), Some(Cmd::Select(_, false))));
+    assert!(matches!(ui.hit(289., 191.), Some(Cmd::Select(_, true))));
+    assert!(matches!(ui.hit(380., 442.), Some(Cmd::Feed("mint"))));
     for i in 0..10 {
         ui.tab = i;
         ui.draw(&l, cats, -1)
@@ -346,6 +398,9 @@ fn preview(root: &Path, library: &Path, cats: &[Profile]) -> Result<(), String> 
 fn run() -> Result<(), String> {
     let (root, library) = paths();
     let cats = art::catalog(&root)?;
+    if std::env::args().any(|a| a == "--catnip-reel") {
+        return bench::catnip_reel(&root, &library, &cats);
+    }
     if std::env::args().any(|a| a == "--reel") {
         return bench::reel(&root, &library, &cats);
     }
@@ -367,7 +422,7 @@ fn run() -> Result<(), String> {
     fs::create_dir_all(home()).map_err(|e| e.to_string())?;
     if std::env::args().any(|a| a == "--check-save") {
         let cfg = settings();
-        let data = fs::read(home().join(format!("{}.json", cfg.id))).map_err(|e| e.to_string())?;
+        let data = fs::read(cat_file(&cfg.id, cfg.female)).map_err(|e| e.to_string())?;
         let mut c: Cat = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
         let count = c.needs.memory.count;
         c.restore(42, [1.; 3]);
@@ -384,9 +439,11 @@ fn run() -> Result<(), String> {
     let mut index = cats.iter().position(|p| p.id == cfg.id).unwrap_or(0);
     cfg.id = cats[index].id.clone();
     let mut a = Actor::load(&root, &library, &cats[index])?;
-    let mut l = Life::new(load(&cats[index])?, cfg, host.area);
+    let mut l = Life::new(load(&cats[index], cfg.female)?, cfg, host.area);
+    let voices = voice::prepare(&root, &home());
     let mut ui = ui::Ui::new(&root, &cats);
     ui.bowls = bowls(&root, &a);
+    ui.portrait(index, &mut a, l.cfg.female);
     let mut show_brain = std::env::args().any(|a| a == "--show-brain");
     if show_brain {
         ui.tab = 1;
@@ -547,7 +604,11 @@ fn run() -> Result<(), String> {
                             Cmd::Recall => {
                                 l.recall();
                             }
-                            Cmd::Select(i) => {
+                            Cmd::Select(i, female) => {
+                                if index == i && female == l.cfg.female {
+                                    ui.tab = 0;
+                                    return Ok(false);
+                                }
                                 let new = Actor::load(&root, &library, &cats[i])?;
                                 host.silence();
                                 if report.is_none() {
@@ -560,7 +621,18 @@ fn run() -> Result<(), String> {
                                 a = new;
                                 let mut cfg = l.cfg.clone();
                                 cfg.id = cats[i].id.clone();
-                                l = Life::new(load(&cats[i])?, cfg, host.area);
+                                cfg.female = female;
+                                let mut next = Life::new(load(&cats[i], female)?, cfg, host.area);
+                                next.x = l.x;
+                                next.y = l.y;
+                                next.ground = l.ground;
+                                next.dir = l.dir;
+                                next.scan(host.area, l.edges.clone());
+                                l = next;
+                                ui.portrait(i, &mut a, l.cfg.female);
+                                l.sound = Some("Miaou");
+                                pet = false;
+                                host.hide(1);
                                 ui.tab = 0;
                             }
                             Cmd::Size(s) => {
@@ -669,7 +741,11 @@ fn run() -> Result<(), String> {
                     }
                 }
                 if let Some(name) = l.sound.take().filter(|_| l.cfg.sound) {
-                    host.sound(&root.join(format!("Sons/{name}.wav")))
+                    if name == "Miaou" {
+                        host.sound(&voices[l.cfg.female as usize])
+                    } else {
+                        host.sound(&root.join(format!("Sons/{name}.wav")))
+                    }
                 }
                 let (img, r) = pose(&mut l, &mut a, dt, [x, y]);
                 let hit = fur(&img, r, x, y);
@@ -677,12 +753,13 @@ fn run() -> Result<(), String> {
                 displayed = Some((r, img));
                 let s = l.cfg.size;
                 if let Some((kind, bx, by)) = l.food {
-                    if kind == "mint" || (l.x - bx).abs() >= 69. * s {
-                        let (mut img, w, h) = if kind == "mint" {
-                            (ui.bowls[2].clone(), 46., 46.)
-                        } else {
-                            (ui.bowls[(kind == "water") as usize].clone(), 36., 24.)
-                        };
+                    if kind == "mint" {
+                        let mut img = ui.bowls[2].clone();
+                        premultiply(&mut img);
+                        host.paint(1, mint_rect(&l, bx, by), &img, false)
+                    } else if (l.x - bx).abs() >= 69. * s {
+                        let (mut img, w, h) =
+                            (ui.bowls[(kind == "water") as usize].clone(), 36., 24.);
                         premultiply(&mut img);
                         host.paint(
                             1,

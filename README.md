@@ -6,9 +6,11 @@ Praline est un chat de bureau autonome pour Mac Apple Silicon. Le bouton en form
 
 ## Prise en main
 
-- **Mon chat** indique la satiété, l’hydratation, l’énergie et le lien durable avec toi. Clique sur le portrait pour choisir un profil. Les gamelles se vident pendant le repas et la boisson. La cataire déclenche une réaction joueuse ou calme, puis reste indisponible pendant 90 secondes.
+- **Mon chat** indique la satiété, l’hydratation, l’énergie et le lien durable avec toi. Clique sur le portrait pour choisir un profil. Les gamelles se vident pendant le repas et la boisson.
+- **Mâle et Femelle** sélectionnent deux compagnons par profil. Le mâle reprend la sauvegarde existante. La femelle conserve ses propres expériences dans un fichier `*.f.json`. Le moteur ajuste les joues, les épaules, les côtes et les pattes. Le miaulement de base est décliné en une voix plus grave et une voix plus douce et aiguë. Les légers écarts initiaux de sociabilité, de patience, d’audace et de jeu sont des choix de conception. Les traits individuels et l’apprentissage restent propres à chaque chat.
+- **Cataire** déclenche une exploration des feuilles, une roulade, un départ en trombe et des bonds si la hauteur libre le permet. L’ordre, le rythme et le trajet varient. Le chat se pose ensuite, ronronne et retrouve plus vite son calme pendant 26 secondes. La prochaine portion est disponible après 90 secondes de jeu.
 - **Envies** montre huit motivations qui évoluent au fil de la journée. La faim, la soif, la fatigue, le besoin de contact, le jeu, la promenade, l’exploration et le marquage influencent ses décisions.
-- **Caresser** se fait au clic gauche. Le chat tient compte de la zone, de la vitesse, de sa patience et du contact récent. Il peut présenter sa joue, relever le menton ou s’éloigner. La main immobile ne déclenche pas une suite de caresses. Le clic droit reste réservé au portage.
+- **Caresser** se fait au clic gauche. Le chat tient compte de la zone, de la vitesse, de sa patience et du contact récent. Il peut présenter sa joue, relever le menton ou s’éloigner. Pour chaque contact, le moteur module l’inclinaison de la tête, la poussée vers la main, les paupières, le mouvement de queue et le pétrissage des pattes. La main immobile ne déclenche pas une suite de caresses. Le clic droit reste réservé au portage.
 - **Porter** se fait en maintenant le clic droit. Sur Mac, Option et clic gauche fonctionnent aussi. Le personnage est ancré à la nuque. Relâche au-dessus d’une surface pour le reposer.
 - **Appeler** fait venir le chat à côté du panneau sur son appui actuel. Pour attirer son attention ailleurs, fais deux allers-retours horizontaux du pointeur sans cliquer, même à distance. En plein saut, il attend la réception. Il peut aussi s’intéresser spontanément au pointeur. Le laser, la plume et la pelote sont facultatifs. Fais glisser la pelote et relâche-la en mouvement pour la lancer.
 - **Son actif / Son coupé** est accessible dans tous les onglets. Ce bouton interrompt le son en cours et mémorise le choix pour tous les profils. Le volume du système reste inchangé.
@@ -86,9 +88,10 @@ Pour Windows, installer la cible Rust `x86_64-pc-windows-gnu` et indiquer la rac
 ```sh
 .build/target/release/praline --studio --bench work/ax-fix/controle
 .build/target/release/praline --studio --preview --all
+.build/target/release/praline --studio --preview --all --female
 ```
 
-Le premier contrôle mesure 61 phases de 15 actions sur chaque maillage et des transitions à un pas de 1/60 s. Il enregistre des planches de poses et mesure les déplacements de la patte projetée en points avant mise à l’échelle. Le temps par image concerne le rendu hors écran. Le second contrôle produit neuf rendus par profil, vérifie que le personnage est visible et génère des exemples de l’interface avec des données de démonstration. Ces commandes ne modifient pas les sauvegardes.
+Le premier contrôle mesure 61 phases de 15 actions sur chaque maillage et des transitions à un pas de 1/60 s. Il enregistre des planches de poses et mesure les déplacements de la patte projetée en points avant mise à l’échelle. Le temps par image concerne le rendu hors écran. Les deux commandes de prévisualisation produisent neuf rendus par profil, vérifient que le personnage est visible et génèrent des exemples de l’interface dans le même répertoire. Ces commandes ne modifient pas les sauvegardes.
 
 ### Comportement et apprentissage
 
@@ -101,7 +104,9 @@ cargo test --locked --release -p praline behavior:: -- --ignored --nocapture --t
 .build/target/release/praline --studio --reel > .build/praline.rgba
 ```
 
-Le test des journées alterne dix minutes actives par jour et une absence simulée sur cinq jours, avec trois tailles, trois cadences, des soins et des surfaces qui disparaissent. Les tests de mémoire comparent des récompenses contrôlées et vérifient la conservation des poids après rechargement. Le test du pointeur sur Mac passe par FERRO et le calcul des contacts. Les planches de gestes superposent la cible au rendu. Le film est un scénario de démonstration en RGBA brut, 576 × 432 à 60 images par seconde.
+Le test des journées alterne dix minutes actives par jour et une absence simulée sur cinq jours, avec trois tailles, trois cadences, des soins et des surfaces qui disparaissent. Les tests de mémoire comparent des récompenses contrôlées et vérifient la conservation des poids après rechargement. Le test du pointeur sur Mac passe par FERRO et le calcul des contacts. Les planches de gestes superposent la cible au rendu. Le film est un scénario de démonstration en RGBA brut, 576 × 432 à 60 images par seconde. L’option `--reel --caresses` rejoue les gestes de la main sur le roux, avec `--female` pour la femelle. L’option `--catnip-reel` envoie à la sortie standard une scène de cataire en RGBA brut, 1152 × 540 à 60 images par seconde. Utiliser un encodeur en flux pour éviter de stocker les images brutes.
+
+Le test `repeated_strokes` échantillonne un million de caresses de la tête par squelette. Il maintient la cible et la disposition affective constantes. Il compare les coordonnées du museau à 25 %, 46 % et 74 % du geste, arrondies au point, et vérifie qu’au moins une patte avant reste en appui. Deux trajectoires différentes à cette précision peuvent sembler proches à l’œil.
 
 ## Modèles et animation
 
@@ -121,5 +126,5 @@ Praline peut flairer un appui et y frotter sa joue. Il mémorise jusqu’à sept
 - La [démonstration de Kinako](https://x.com/kinakodev/status/2138908153605710279) sert de référence pour les interactions. Aucun extrait ni élément graphique de la vidéo n’est inclus.
 - Étude des mouvements à partir des [séquences de marche](https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0003808), du [trot et galop de Muybridge](https://commons.wikimedia.org/wiki/File:Cat_trotting,_changing_to_a_gallop.gif), du [saut au ralenti](https://commons.wikimedia.org/wiki/File:Katzensprung_in_Zeitlupe.webm), de la [toilette](https://commons.wikimedia.org/wiki/File:Housecat_Grooming_Itself.webm) et des travaux sur [l’amortissement à la réception](https://pmc.ncbi.nlm.nih.gov/articles/PMC6721424/).
 - Pour les caresses, voir [l’influence de la zone touchée](https://www.sciencedirect.com/science/article/pii/S0168159114002779) et [les signes de confort et d’évitement](https://pmc.ncbi.nlm.nih.gov/articles/PMC8381768/). Le miaulement, le ronronnement et le feulement ont été générés pour Praline avec Sound.
-- Les animations de repas et de cataire s’inspirent de l’[activité avant le repas](https://pubmed.ncbi.nlm.nih.gov/26020354/), des [réponses actives et passives à la cataire](https://www.sciencedirect.com/science/article/pii/S0376635717301766) et de l’[observation des frottements et roulades](https://pmc.ncbi.nlm.nih.gov/articles/PMC7817105/).
+- Les animations de repas et de cataire s’inspirent de l’[activité avant le repas](https://pubmed.ncbi.nlm.nih.gov/26020354/), des [réponses actives et passives à la cataire](https://www.sciencedirect.com/science/article/pii/S0376635717301766), du [chat filmé par Leonora Enking](https://commons.wikimedia.org/wiki/File:Cat_interacting_with_catnip_(nepeta).webm) et de l’[observation des frottements et roulades en présence de matatabi](https://pmc.ncbi.nlm.nih.gov/articles/PMC7817105/). Les bonds et les courses sont volontairement exagérés pour le jeu.
 - Le portage du personnage s’inspire de [la posture d’un chaton porté par sa mère](https://commons.wikimedia.org/wiki/File:Cat_carrying_kitten.jpg). [Cats Protection déconseille de saisir un vrai chat par la peau du cou](https://www.cats.org.uk/media/3ewentik/beh_25_542-behaviour-guide-2025_w83400_lr.pdf#page=43).

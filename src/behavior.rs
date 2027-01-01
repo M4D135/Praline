@@ -430,3 +430,195 @@ fn planned_descent_and_locking_the_session_do_not_lower_trust() {
     assert_eq!(l.cat.affect.wary(), 0.);
     assert_eq!(l.cat.needs.memory.count, 0);
 }
+
+#[test]
+fn catnip_sequence_lands_and_relaxes() {
+    fastrand::seed(8042);
+    for hz in [30, 60, 120] {
+        let mut l = start(
+            {
+                let mut c = Cat::default();
+                c.restore(561, [1.; 3]);
+                c
+            },
+            1.,
+        );
+        let mut recent = vec![];
+        for i in 0..15 {
+            let s = [1., 1.6, 2.25][i % 3];
+            l.cfg.size = s;
+            let edge = if i % 4 == 0 {
+                Edge {
+                    x: 107.,
+                    end: 1507.,
+                    y: l.area.y + 103. * s,
+                }
+            } else {
+                l.floor
+            };
+            let edges = if edge == l.floor { vec![] } else { vec![edge] };
+            l.ground = edge;
+            l.x = if i % 2 == 0 {
+                edge.x + 70. * s
+            } else {
+                edge.end - 70. * s
+            };
+            l.y = edge.y;
+            l.cat.needs.cooldown = 0.;
+            l.cat.stimulation = 0.8;
+            let count = l.cat.needs.memory.count;
+            l.offer("mint", i % 2 == 0);
+            let mut moves = std::collections::BTreeSet::new();
+            assert!(l.has_mint());
+            assert!(!recent.iter().rev().take(2).any(|&v| v == l.mint_style));
+            recent.push(l.mint_style);
+            for frame in 0..hz * 17 {
+                if frame % (hz / 2) == 0 {
+                    l.scan(l.area, edges.clone());
+                }
+                moves.insert(l.active.clip);
+                assert!(edge.supports(l.x, 12. * s));
+                assert!(l.y >= l.area.y + 91. * s);
+                l.update(1. / hz as f32);
+                if !l.has_mint() {
+                    break;
+                }
+            }
+            assert!(moves.is_superset(&["wriggle", "nose", "rub", "sprint"].into_iter().collect()));
+            assert_eq!(moves.contains("bound"), edge == l.floor);
+            assert_eq!(l.cat.needs.memory.count, count + 1);
+            assert_eq!(l.cat.needs.memory.last.as_deref(), Some("mint"));
+            assert!(l.cat.needs.cooldown > 89.);
+            assert_eq!(l.cat.stimulation, 0.);
+            assert_eq!(l.active.clip, "settle");
+            assert_eq!(l.y, edge.y);
+            l.offer("mint", true);
+            assert!(l.food.is_none());
+            for _ in 0..hz * 2 {
+                l.update(1. / hz as f32);
+            }
+            assert_eq!(l.active.clip, "loaf");
+        }
+        recent.sort();
+        recent.dedup();
+        assert_eq!(recent.len(), 5);
+    }
+}
+
+#[test]
+fn independent_characters_remember_their_own_experience() {
+    let old: Settings = serde_json::from_str(r#"{"id":"Roux","size":1.6}"#).unwrap();
+    assert!(!old.female);
+    let mut a = Cat::default();
+    let mut b = Cat::default();
+    a.restore_profile(91, [1.; 3], false);
+    b.restore_profile(91, [1.; 3], true);
+    assert_ne!(a.needs.memory.traits, b.needs.memory.traits);
+    assert_ne!(
+        crate::cat_file(&old.id, true),
+        crate::cat_file(&old.id, false)
+    );
+    a.choose("head", 0.9, 1., &[Cuddle]);
+    a.learn(0.7);
+    for (mut c, female, expected) in [(a, false, 1), (b, true, 0)] {
+        let traits = c.needs.memory.traits;
+        c = serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
+        c.restore_profile(52, [1.; 3], female);
+        assert_eq!(c.needs.memory.count, expected);
+        assert_eq!(c.needs.memory.traits, traits);
+    }
+}
+#[test]
+fn mint_roots_align_with_floor_at_every_size() {
+    let mut src = image::RgbaImage::new(162, 162);
+    for y in 35..80 {
+        for x in 18..139 {
+            src.put_pixel(x, y, image::Rgba([33, 136, 35, 255]));
+        }
+    }
+    let plant = crate::catnip(&src);
+    let mut l = start(Cat::default(), 1.);
+    let base = plant
+        .enumerate_pixels()
+        .filter(|(_, _, p)| p[1] > 100 && p[3] > 160)
+        .map(|(_, y, _)| y)
+        .max()
+        .unwrap();
+    for size in [1., 1.6, 2.25] {
+        l.cfg.size = size;
+        for clip in ["nose", "rub", "catch", "sprint", "wriggle"] {
+            l.active.clip = clip;
+            l.phase = 0.5;
+            let r = crate::mint_rect(&l, 275., 832.);
+            assert!((r.y + r.h * (base as f32 / plant.height() as f32) - 832.).abs() < 0.5);
+        }
+    }
+}
+
+// Exercise the actual pose solver, without GPU readback or a desktop. Compare
+// muzzle trajectories rounded to screen points at three instants, keeping
+// the hand at exactly the same spot. This is not a count of authored clips.
+#[test]
+#[ignore = "deux millions de caresses, squelettes du studio"]
+fn repeated_strokes() {
+    use crate::limbs::{self, Accent};
+    use glam::{Mat4, Vec3};
+    let mut rng = fastrand::Rng::with_seed(4402);
+    fastrand::seed(4402);
+    let clips: std::collections::BTreeMap<String, [usize; 3]> =
+        serde_json::from_slice(&std::fs::read(Path::new(ROOT).join("motion.json")).unwrap())
+            .unwrap();
+    let [start, len, _] = clips["idle"];
+    for (name, short) in [("Roux", true), ("Maine", false)] {
+        let bytes = std::fs::read(Path::new(ROOT).join(format!("{name}.skel"))).unwrap();
+        let pose = |i: usize| {
+            let at = 4 * 928 * (start + i);
+            std::array::from_fn::<_, 928, _>(|k| {
+                f32::from_le_bytes(bytes[at + 4 * k..][..4].try_into().unwrap())
+            })
+        };
+        let idle = pose(0);
+        let samples =
+            [0.25, 0.46, 0.74].map(|t| (t, pose((t * (len - 1) as f32).round() as usize)));
+        let mut paths = std::collections::HashSet::new();
+        let mut worst = 0_f32;
+        let mut style = crate::gesture::Variety::default();
+        for _ in 0..1_000_000 {
+            let variant = style.pick(0);
+            let accent = Accent::sample(&mut rng, 0.74);
+            let mut path = [0i16; 6];
+            for (i, (t, source)) in samples.iter().enumerate() {
+                let mut m = *source;
+                let aim = [36., 57.];
+                limbs::expression(&mut m, "nuzzle", *t, variant, aim, accent);
+                limbs::solve(&mut m, &idle, short, "nuzzle", *t, variant, (aim, accent));
+                let (sn, cs) = m[912].sin_cos();
+                let (st, ct) = m[913].sin_cos();
+                let up = Vec3::new(cs * st, ct, -sn * st);
+                let right = Vec3::new(sn, 0., cs);
+                let point = |i: usize, v| Mat4::from_cols_slice(&m[16 * i..]).transform_point3(v);
+                let muzzle = point(55, limbs::muzzle(short));
+                assert!(muzzle.is_finite());
+                path[2 * i] = (112. * muzzle.dot(right)).round() as i16;
+                path[2 * i + 1] = (112. * muzzle.dot(up)).round() as i16;
+                let (near, far) = if short {
+                    (
+                        point(26, Vec3::new(-0.057, 0.026, 0.405)),
+                        point(20, Vec3::new(0.064, 0.025, 0.394)),
+                    )
+                } else {
+                    (
+                        point(27, Vec3::new(-0.065, 0.019, 0.376)),
+                        point(21, Vec3::new(0.057, 0.017, 0.352)),
+                    )
+                };
+                assert!(near.is_finite() && far.is_finite());
+                let lift = (near.dot(up) * 112. - 2.8).min(far.dot(up) * 112. - 3.5);
+                worst = worst.max(lift);
+            }
+            paths.insert(path);
+        }
+        println!("{name} · 1 000 000 caresses · {} trajectoires de museau à 1 pt · écart maximal de l’appui {:.3} pt",paths.len(),worst);
+        assert!(paths.len() > 1000 && worst < 1.);
+    }
+}

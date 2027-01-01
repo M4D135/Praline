@@ -24,6 +24,26 @@ vertex Out skinMesh(uint i [[vertex_id]], const device Vertex* mesh [[buffer(0)]
         bind.y += waist*(1.-smoothstep(.16,.29,bind.y))*.017;
         bind.x *= 1.-waist*.09;
     }
+    // Reshape the rib cage and paired forelegs before skinning. The hands
+    // stay broad at the pads and taper above the carpus. The same field
+    // applies to the skin and every strand of fur.
+    float build = style[1].w;
+    float breast = smoothstep(.16,.34,v.p.z)*(1.-mask);
+    float fore = smoothstep(.215,.292,v.p.z)*(1.-smoothstep(.19,.274,v.p.y));
+    float shaft = fore*smoothstep(.029,.073,v.p.y);
+    float toe = fore*(1.-smoothstep(.019,.055,v.p.y));
+    float center = (cam.z<0?.342:.323) + .018*smoothstep(.15,.23,v.p.y);
+    bind.z -= (bind.z-center)*shaft*(.19-.045*build);
+    bind.x += sign(v.p.x)*fore*(.017-.18*(abs(v.p.x)-.063));
+    bind.x += (bind.x-sign(v.p.x)*.079)*(.19*toe+.055*build*fore);
+    bind.y += .006*toe*smoothstep(.001,.019,v.p.y);
+    float keel = breast*smoothstep(.183,.287,v.p.y)*(1.-smoothstep(.302,.411,v.p.y));
+    bind.y += keel*(.031-.009*build);
+    bind.z -= breast*smoothstep(.27,.44,v.p.z)*smoothstep(.178,.32,v.p.y)*(cam.z<0?.019:.036);
+    float trunk = smoothstep(-.214,-.075,v.p.z)*(1.-mask)*smoothstep(.16,.296,v.p.y);
+    bind.x *= 1.+build*(.118*trunk+.062*mask);
+    bind.y += build*trunk*(v.p.y-.342)*.097;
+    bind.z += build*.013*trunk*smoothstep(.17,.375,v.p.z);
     float4 body = style[2];
     float time = body.y;
     float inhale = sin(2.07*time+.41*sin(.53*time));
@@ -165,7 +185,7 @@ vertex Out skinMesh(uint i [[vertex_id]], const device Vertex* mesh [[buffer(0)]
         float u=(float(part)+(endpoint==2?1.:0.))/3.;
         float width=(endpoint==0?-1.:endpoint==1?1.:0.)*.0036*(1.-u);
         float3 pad = cam.z<0 ? float3(-.057,.026,.405) : float3(-.065,.019,.376);
-        pad.x += (float(digit)-1.)*(.012+.006*u);
+        pad.x += (float(digit)-1.)*(.012+.006*u)-.017;
         pad.y += .004 - .019*u*u + width;
         pad.z += .007 + style[3].w*.032*u - .006*abs(float(digit)-1.);
         p = (bones[cam.z<0?26:27]*float4(pad,1.)).xyz;

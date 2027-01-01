@@ -247,8 +247,14 @@ pub fn gestures(
 // Raw RGBA, 576 x 432 at 60 Hz. No desktop content or saved animal is read.
 pub fn reel(root: &std::path::Path, lib: &std::path::Path, cats: &[Profile]) -> Result<(), String> {
     use std::io::Write;
+    let touch = std::env::args().any(|a| a == "--caresses");
+    let female = std::env::args().any(|a| a == "--female");
+    fastrand::seed(405 + u64::from(female));
     let mut pipe = std::io::stdout().lock();
     for short in [true, false] {
+        if touch && !short {
+            break;
+        }
         let p = cats
             .iter()
             .find(|p| p.id == if short { "Roux" } else { "Maine" })
@@ -263,7 +269,21 @@ pub fn reel(root: &std::path::Path, lib: &std::path::Path, cats: &[Profile]) -> 
             },
             Rect::new(0., 0., 1710., 1107.),
         );
-        let sequence = if short {
+        l.cfg.female = female;
+        l.cat
+            .restore_profile(54, [p.activity, p.affection, p.play], female);
+        l.cat.trust = 0.82;
+        let sequence = if touch {
+            vec![
+                ("idle", 60, 0),
+                ("head", 122, 0),
+                ("head", 122, 1),
+                ("back", 122, 2),
+                ("head", 122, 2),
+                ("back", 122, 0),
+                ("head", 122, 3),
+            ]
+        } else if short {
             vec![
                 ("idle", 30, 0),
                 ("focus", 23, 0),
@@ -302,8 +322,13 @@ pub fn reel(root: &std::path::Path, lib: &std::path::Path, cats: &[Profile]) -> 
             ]
         };
         for (clip, n, v) in sequence {
-            l.active.clip = clip;
-            l.variant = v;
+            if !touch {
+                l.active.clip = clip;
+                l.variant = v;
+            } else {
+                l.active.time = 2.3;
+                l.phase = 0.;
+            }
             let feeding = matches!(clip, "eat" | "drink");
             l.food = feeding.then_some((
                 if short { "food" } else { "water" },
@@ -312,11 +337,15 @@ pub fn reel(root: &std::path::Path, lib: &std::path::Path, cats: &[Profile]) -> 
             ));
             for i in 0..n {
                 let t = i as f32 / (n - 1) as f32;
-                l.phase = t;
-                l.tick += 1. / 60.;
+                if !touch {
+                    l.phase = t;
+                    l.tick += 1. / 60.;
+                }
                 let wave = (t * std::f32::consts::PI).sin();
-                let petting = matches!(clip, "arch" | "nuzzle");
+                let petting = matches!(clip, "arch" | "nuzzle" | "head" | "back");
                 let target = match clip {
+                    "head" => Some([38. - 9. * wave, [56., 50., 61., 57.][v] + 3. * wave]),
+                    "back" => Some([8. - 18. * t, 46. + 2. * wave]),
                     "catch" => Some([49. + 3. * wave, 11.]),
                     "swat" => Some([49. - 3. * wave, 39. + 4. * wave]),
                     "reach" => Some([41. + 3. * wave, 81. + 7. * wave]),
@@ -327,7 +356,20 @@ pub fn reel(root: &std::path::Path, lib: &std::path::Path, cats: &[Profile]) -> 
                     "arch" => Some([15. - t * 40., 49. + wave * 3.]),
                     _ => None,
                 };
-                if let Some(q) = target {
+                if touch {
+                    let hand = target.map(|[x, y]| [l.x + x, l.y - y]);
+                    l.touch(hand, true, a.muzzle);
+                    l.update(1. / 60.);
+                    if i == 0 {
+                        eprintln!(
+                            "{clip} -> {} {} {:.2}s",
+                            l.active.clip, l.variant, l.active.time
+                        );
+                    }
+                    if i == n - 1 {
+                        l.touch(None, false, a.muzzle);
+                    }
+                } else if let Some(q) = target {
                     l.aim = q;
                 }
                 let (mut img, _) = pose(&mut l, &mut a, 1. / 60., [0.; 2]);
@@ -363,6 +405,103 @@ pub fn reel(root: &std::path::Path, lib: &std::path::Path, cats: &[Profile]) -> 
                 }
                 pipe.write_all(img.as_raw()).map_err(|e| e.to_string())?;
             }
+        }
+    }
+    Ok(())
+}
+
+// A deterministic, real-time desktop-scale scene. Pipe raw 1152×540 RGBA to an
+// encoder. Input goes through the same scheduler, contact points and IK as the app.
+pub fn catnip_reel(
+    root: &std::path::Path,
+    lib: &std::path::Path,
+    cats: &[Profile],
+) -> Result<(), String> {
+    use std::io::Write;
+    let mut pipe = std::io::stdout().lock();
+    let backdrop = RgbaImage::from_fn(1152, 540, |x, y| {
+        let haze =
+            (((x as f32 - 744.) / 1070.).powi(2) + ((y as f32 - 282.) / 569.).powi(2)).min(1.);
+        if y >= 468 {
+            Rgba([132, 155, 168, 255])
+        } else {
+            Rgba([
+                (250. - haze * 68.) as u8,
+                (247. - haze * 38.) as u8,
+                (236. - haze * 13.) as u8,
+                255,
+            ])
+        }
+    });
+    let plant = crate::catnip(
+        &image::open(root.join("Jouets/cataire-0.png"))
+            .map_err(|e| e.to_string())?
+            .into_rgba8(),
+    );
+    for (index, id) in ["Roux", "Maine"].into_iter().enumerate() {
+        fastrand::seed(513 + index as u64);
+        let p = cats.iter().find(|p| p.id == id).ok_or("Profil absent")?;
+        let mut a = Actor::load(root, lib, p)?;
+        let female = index == 1;
+        let mut c = Cat::default();
+        c.restore_profile(25, [p.activity, p.affection, p.play], female);
+        c.trust = 0.85;
+        let mut l = Life::new(
+            c,
+            Settings {
+                size: 1.,
+                female,
+                id: p.id.clone(),
+                ..Default::default()
+            },
+            Rect::new(0., 0., 384., 156.),
+        );
+        l.x = 94.;
+        l.offer("mint", p.body == "Roux");
+        let mut old = "";
+        for i in 0..1100 {
+            if l.active.clip == "rise" && !l.has_mint() {
+                break;
+            }
+            if l.active.clip != old {
+                old = l.active.clip;
+                eprintln!("{id} {i} {old} v{} x={:.1} y={:.1}", l.variant, l.x, l.y);
+            }
+            let mut canvas = backdrop.clone();
+            let (img, r) = pose(&mut l, &mut a, 1. / 60., [0.; 2]);
+            let (left, top) = ((r.x * 3.).round() as i32, (r.y * 3.).round() as i32);
+            for (x, y, p) in img.enumerate_pixels().filter(|(_, _, p)| p[3] > 0) {
+                if let Some(q) =
+                    canvas.get_pixel_mut_checked((left + x as i32) as u32, (top + y as i32) as u32)
+                {
+                    for j in 0..3 {
+                        q[j] = p[j].saturating_add(((255 - p[3] as u16) * q[j] as u16 / 255) as u8);
+                    }
+                }
+            }
+            if let Some(("mint", x, y)) = l.food {
+                let r = crate::mint_rect(&l, x, y);
+                let leaves = imageops::resize(
+                    &plant,
+                    (r.w * 3.).round() as u32,
+                    (r.h * 3.).round() as u32,
+                    imageops::FilterType::Lanczos3,
+                );
+                imageops::overlay(
+                    &mut canvas,
+                    &leaves,
+                    (3. * r.x).round() as i64,
+                    (3. * r.y).round() as i64,
+                );
+            }
+            pipe.write_all(canvas.as_raw()).map_err(|e| e.to_string())?;
+            if !l.has_mint() && l.active.clip == "loaf" && l.phase > 0.36 {
+                break;
+            }
+            l.update(1. / 60.);
+        }
+        if l.has_mint() || l.cat.needs.cooldown <= 0. {
+            return Err(format!("Séquence interrompue pour {id}"));
         }
     }
     Ok(())

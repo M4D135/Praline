@@ -517,6 +517,22 @@ impl Brain {
     }
 }
 impl Cat {
+    pub fn restore_profile(&mut self, seed: u64, traits: [f32; 3], female: bool) {
+        let fresh = self.needs.memory.traits.iter().all(|&x| x == 0.);
+        self.restore(seed, traits);
+        // Small independent priors for new characters. The breed and each
+        // individual's draw remain stronger. Never reapply on reload.
+        if fresh {
+            let delta = if female {
+                [-0.01, -0.035, 0.04, 0.055, -0.07, 0.]
+            } else {
+                [0.01, 0.035, -0.04, -0.055, 0.07, 0.]
+            };
+            for (v, d) in self.needs.memory.traits.iter_mut().zip(delta) {
+                *v = (*v + d).clamp(0.03, 0.98);
+            }
+        }
+    }
     pub fn restore(&mut self, seed: u64, traits: [f32; 3]) {
         self.needs
             .memory
@@ -545,6 +561,7 @@ impl Cat {
         let d = dt * (1. + effort * 0.55);
         self.needs.food = (self.needs.food - d / 21600.).max(0.);
         self.needs.water = (self.needs.water - d / 14400.).max(0.);
+        let unwind = (self.needs.cooldown - 64.).clamp(0., dt);
         self.needs.cooldown = (self.needs.cooldown - dt).max(0.);
         self.energy = (self.energy
             + dt * if sleep {
@@ -557,9 +574,9 @@ impl Cat {
                 -0.0007 - effort * 0.013
             })
         .clamp(0., 1.);
-        self.stimulation = (self.stimulation - dt * 0.046).max(0.);
+        self.stimulation = (self.stimulation - dt * 0.046 - unwind * 0.028).max(0.);
         // A series of gentle strokes can be enough even when none is irritating.
-        self.touch_load *= (-dt / 48.).exp();
+        self.touch_load *= (-dt / 48. - unwind / 30.).exp();
     }
     pub fn learn(&mut self, reward: f32) {
         let b = &mut self.needs.memory;

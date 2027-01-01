@@ -22,7 +22,20 @@ pub fn transition(old: &[f32], m: &mut [f32], t: f32) {
         let q = Quat::from_mat4(&a)
             .normalize()
             .slerp(Quat::from_mat4(&b).normalize(), t);
-        let x = a.w_axis.lerp(b.w_axis, t).truncate();
+        // Interpolate around the tail joints, not the mesh origin. A large
+        // rotation around the origin used to sweep the tip under the feet
+        // when changing from an alert stance to a jump crouch.
+        let x = if (50..=53).contains(&j) {
+            let pivot = [
+                Vec3::new(0., 0.396, -0.242),
+                Vec3::new(0., 0.457, -0.315),
+                Vec3::new(0., 0.54, -0.411),
+                Vec3::new(0., 0.618, -0.485),
+            ][j - 50];
+            a.transform_point3(pivot).lerp(b.transform_point3(pivot), t) - q * pivot
+        } else {
+            a.w_axis.lerp(b.w_axis, t).truncate()
+        };
         put(m, j, Mat4::from_rotation_translation(q, x));
     }
 }
@@ -42,8 +55,9 @@ pub fn solve(
     clip: &str,
     t: f32,
     variant: usize,
-    aim: [f32; 2],
+    target: ([f32; 2], Accent),
 ) {
+    let (aim, accent) = target;
     let up = clip == "reach";
     let strike = matches!(clip, "reach" | "swat" | "catch");
     let planted = matches!(
@@ -62,6 +76,17 @@ pub fn solve(
             | "recoil"
             | "belly"
     );
+    // Keep the stride in world space even when a turn is seen head-on.
+    // A constant offset through stance preserves the ground speed of each pad.
+    if matches!(clip, "turn" | "walk" | "stalk") {
+        let retract = if clip == "turn" { 0.081 } else { 0.041 };
+        for side in [17, 23] {
+            for (k, weight) in [0., 0.25, 0.85, 1., 1.].into_iter().enumerate() {
+                let offset = Mat4::from_translation(-Vec3::Z * retract * weight);
+                put(m, side + k, offset * mat(m, side + k));
+            }
+        }
+    }
     if !strike && !planted && clip != "groom" {
         return;
     }
@@ -114,6 +139,13 @@ pub fn solve(
         let p0 = mat(idle, side + if short { 3 } else { 4 }).transform_point3(tip);
         let shoulder0 = mat(idle, side).transform_point3(root);
         let mut shoulder = mat(m, side).transform_point3(root);
+        if matches!(clip, "nuzzle" | "arch") {
+            // The cat leans into the hand before unweighting a forepaw.
+            // The opposite pad stays on the surface for the whole step.
+            let weight = accent.weight(t);
+            shoulder.x += 0.011 * weight;
+            shoulder.y -= 0.008 * weight.abs();
+        }
         if clip == "groom" {
             let extension = (proj(shoulder).y - 112. * m[920] - 37.).clamp(0., 9.);
             shoulder -= u * (extension / 112.);
@@ -128,22 +160,17 @@ pub fn solve(
         // the wrist independently allowed it to fold back over the forearm.
         let floor = 112. * m[920].max(0.);
         let rest = Vec2::new(
-            if near {
-                if short {
-                    27.
-                } else {
-                    25.
-                }
-            } else if short {
-                36.
-            } else {
-                34.
-            },
-            if near { 2.8 } else { 3.9 },
+            (if near { 21. } else { 27. }) - if short { 0. } else { 0.5 },
+            if near { 2.8 } else { 3.5 },
         );
         let mut goal = rest;
-        let mut bend = wrap(angle(palm) - angle(forearm));
-        if clip == "groom" {
+        let mut bend = 0.48;
+        if matches!(clip, "nuzzle" | "arch") {
+            let light = (accent.weight(t) * if near { 1. } else { -1. }).max(0.);
+            goal.x += 1.35 * light;
+            goal.y += 3.4 * light * light;
+            bend -= 0.17 * light;
+        } else if clip == "groom" {
             let sit = smooth(t * 6.) * smooth((1. - t) * 6.);
             let grounded = Vec2::new(s.x + if near { 2. } else { 7. }, floor + 2.6);
             goal = rest.lerp(grounded, sit);
@@ -166,7 +193,7 @@ pub fn solve(
             }
         } else if strike && (up || near) {
             let v = variant % 5;
-            let peak = [0.485, 0.56, 0.405, 0.47, 0.53][v];
+            let peak = [0.485, 0.56, 0.405, 0.47, 0.53][v] + 0.019 * accent.side;
             let delay = if near { 0. } else { 0.09 };
             let lift = smooth((t - delay) / 0.30) * smooth((1. - t) / 0.32);
             let tap = |c: f32, attack: f32, release: f32| {
@@ -174,8 +201,8 @@ pub fn solve(
             };
             let drive = tap(
                 peak + delay,
-                [0.205, 0.29, 0.17, 0.22, 0.17][v],
-                [0.20, 0.15, 0.14, 0.27, 0.22][v],
+                [0.205, 0.29, 0.17, 0.22, 0.17][v] * accent.pace,
+                [0.20, 0.15, 0.14, 0.27, 0.22][v] * (2. - accent.pace),
             );
             let repeat = if v == 2 {
                 tap(0.655 + delay, 0.14, 0.14) * 0.84
@@ -192,7 +219,7 @@ pub fn solve(
                 aim[1].clamp(25., 60.)
             };
             let cock = Vec2::new(
-                [14., 20., 16., 12., 16.][v],
+                [14., 20., 16., 12., 16.][v] + 2.4 * accent.side,
                 if low {
                     -13.
                 } else {
@@ -259,16 +286,103 @@ pub fn solve(
     }
 }
 
+// One sample per gesture, never per frame. A second press can follow a
+// prolonged stroke. Its timing, tilt and amplitude vary independently.
+#[derive(Clone, Copy, Default)]
+pub struct Accent {
+    early: f32,
+    lean: f32,
+    tilt: f32,
+    echo: f32,
+    side: f32,
+    pace: f32,
+    blink: f32,
+    tail: f32,
+    knead: f32,
+}
+impl Accent {
+    pub fn sample(r: &mut fastrand::Rng, warmth: f32) -> Self {
+        Self {
+            early: 0.22 + 0.16 * r.f32(),
+            lean: 0.56 + 0.35 * warmth + 0.31 * r.f32(),
+            tilt: 0.58 + 0.65 * r.f32(),
+            echo: if r.f32() < 0.35 + 0.49 * warmth {
+                0.44 + 0.53 * r.f32()
+            } else {
+                0.
+            },
+            side: 2. * r.f32() - 1.,
+            pace: 0.84 + 0.32 * r.f32(),
+            blink: 0.38 + 0.31 * r.f32(),
+            tail: 0.54 + 0.60 * r.f32(),
+            knead: if r.f32() < 0.18 + 0.52 * warmth {
+                r.f32() * 0.43 + 0.56
+            } else {
+                0.
+            },
+        }
+    }
+    fn weight(self, t: f32) -> f32 {
+        let fade = smooth(t / 0.18) * smooth((1. - t) / 0.28);
+        let step = (t * std::f32::consts::TAU * (1.55 + 0.37 * self.side) + self.tilt).sin();
+        self.knead * fade * step
+    }
+}
 // Express affection through the cervical chain and shoulder girdle. These
 // are rotations about the current neck, never a camera tilt or face warp.
-pub fn expression(m: &mut [f32], clip: &str, t: f32, v: usize, aim: [f32; 2]) {
+pub fn expression(m: &mut [f32], clip: &str, t: f32, v: usize, aim: [f32; 2], accent: Accent) {
+    // The cervical spine reaches forward while moving. Keep whiskers, face
+    // and ruff together and leave room for the shoulders to glide underneath.
+    let reach = match clip {
+        "walk" => 1.,
+        "run" | "sprint" | "stalk" => 0.62,
+        "idle" | "turn" | "look" | "arch" | "nuzzle" | "eager" => 0.44,
+        "sniff" | "focus" => 0.21,
+        _ => 0.,
+    };
+    if reach > 0. {
+        let neck = mat(m, 56).transform_point3(Vec3::new(0., 0.43, 0.35));
+        for (j, weight) in [(55, 1.), (56, 0.53)] {
+            let d = reach * weight;
+            let delta = Mat4::from_translation(neck + Vec3::new(0., -0.071, 0.035) * d)
+                * Mat4::from_rotation_x(0.10 * d)
+                * Mat4::from_translation(-neck);
+            put(m, j, delta * mat(m, j));
+        }
+    }
     let v = v % 5;
     let curve = |start: f32, peak: f32, hold: f32, end: f32| {
         smooth((t - start) / (peak - start)) * smooth((end - t) / (end - hold))
     };
-    let push = curve(0., 0.32, 0.49, 0.96);
-    let late = curve(0.13, 0.46, 0.67, 1.);
+    let push = curve(0., accent.early, 0.45, 0.93 - 0.18 * accent.echo);
+    let late = curve(0.09, 0.43 * accent.pace, 0.68, 1.);
     let wave = (t * std::f32::consts::TAU).sin();
+    if matches!(clip, "curl" | "sleep" | "wriggle") {
+        // The renderer anchors the lowest covered pixel to the surface.
+        // Avoid compressing a cheek and wrist into the same flat plane.
+        let side = if clip == "curl" { smooth(t) } else { 1. };
+        // Transfer weight from the cheek to the flank as the hips turn.
+        // Rotate the rig as a whole, keeping the folded paws attached.
+        let (sn, cs) = m[912].sin_cos();
+        let (st, ct) = m[913].sin_cos();
+        let right = Vec3::new(sn, 0., cs);
+        let up = Vec3::new(cs * st, ct, -sn * st);
+        let lift = if clip == "wriggle" {
+            (-2. * t * std::f32::consts::TAU).sin() * (t * std::f32::consts::PI).sin()
+        } else {
+            0.
+        };
+        let tilt =
+            Mat4::from_axis_angle(right.cross(up).normalize(), side * (0.188 + 0.086 * lift));
+        let pivot = mat(m, 15).transform_point3(Vec3::new(0., 0.38, 0.27));
+        let shift = Mat4::from_translation(pivot - up * 0.027 * side)
+            * tilt
+            * Mat4::from_translation(-pivot);
+        for j in 0..57 {
+            put(m, j, shift * mat(m, j));
+        }
+        m[920] = 0.005 + 0.018 * side;
+    }
     let mut shift = Vec3::ZERO;
     let (pitch, yaw, roll) = match clip {
         "loaf" | "settle" => {
@@ -283,17 +397,43 @@ pub fn expression(m: &mut [f32], clip: &str, t: f32, v: usize, aim: [f32; 2]) {
         }
         "nuzzle" | "arch" => {
             let back = clip == "arch";
-            let press = if back { 0.56 } else { 1. };
+            let echo = curve(0.46, 0.68 + 0.09 * accent.side, 0.8, 1.) * accent.echo;
+            let press = accent.lean * if back { 0.64 } else { 1. };
             let height = if back {
                 0.
             } else {
                 ((aim[1] - 57.) / 23.).clamp(-1., 1.)
             };
             let slide = if back {
-                0.
+                ((aim[0] + 12.) / 23.).clamp(-1., 1.)
             } else {
                 ((aim[0] - 31.) / 20.).clamp(-1., 1.)
             };
+            // A stroke towards the tail raises the back. A hand on the
+            // cheek draws the chest forward over the supporting forelimb.
+            let lean = Vec3::new(
+                0.018 * accent.weight(t),
+                if back {
+                    0.016 * late * (1. - slide)
+                } else {
+                    -0.013 * push * height
+                },
+                (0.017 * push + 0.012 * echo) * accent.lean,
+            );
+            for (bone, k) in [
+                (12, 0.22),
+                (13, 0.5),
+                (14, 0.83),
+                (15, 1.),
+                (16, 0.95),
+                (17, 0.75),
+                (22, 0.95),
+                (23, 0.75),
+                (56, 1.),
+                (55, 1.),
+            ] {
+                put(m, bone, Mat4::from_translation(lean * k) * mat(m, bone));
+            }
             let (pitch, yaw, roll, forward) = match v {
                 // Press the cheek, raise the chin, bow under a palm,
                 // look back along the stroke, or settle into a slow blink.
@@ -323,20 +463,26 @@ pub fn expression(m: &mut [f32], clip: &str, t: f32, v: usize, aim: [f32; 2]) {
                     0.018 * late,
                 ),
             };
-            let close = curve(0.045, 0.24, if v == 4 { 0.68 } else { 0.43 }, 0.87);
-            m[918] = close * (0.96 - 0.16 * wave.abs()) + 0.03 * late;
-            m[916] = 0.22 * curve(0.18, 0.27, 0.3, 0.52);
+            let close = curve(
+                0.045,
+                accent.early * 0.8,
+                if v == 4 { 0.73 } else { accent.blink },
+                0.82,
+            );
+            m[918] = (close * (0.93 - 0.11 * wave.abs())).max(echo * 0.95);
+            m[916] = 0.22 * curve(0.18, 0.27, 0.3, 0.52) + 0.13 * echo;
             shift = Vec3::new(
-                -0.013 * push,
-                0.015 * late - 0.008 * height * push,
-                forward + 0.012 * slide * push,
+                -0.013 * push + 0.016 * accent.side * echo,
+                0.015 * late - 0.014 * height * push + 0.014 * echo,
+                forward * accent.lean + 0.017 * slide * push + 0.019 * echo,
             );
             // Follow through along the tail after the head starts moving.
             let hinge = mat(m, 50).transform_point3(Vec3::new(0., 0.39, -0.19));
             for j in 50..=53 {
                 let k = (j - 50) as f32;
                 let tip = curve(0.06 * k, 0.38 + 0.055 * k, 0.65 + 0.03 * k, 1.);
-                let angle = tip
+                let angle = (tip + 0.23 * echo)
+                    * accent.tail
                     * (0.29 + 0.067 * v as f32 + 0.043 * k * wave)
                     * if back { 0.47 } else { 1. };
                 let r = Mat4::from_rotation_x(angle);
@@ -347,9 +493,45 @@ pub fn expression(m: &mut [f32], clip: &str, t: f32, v: usize, aim: [f32; 2]) {
                 );
             }
             (
-                press * pitch + 0.085 * height * push,
-                press * yaw + 0.08 * slide * late,
-                roll,
+                press * pitch + 0.18 * height * push - 0.17 * echo,
+                press * yaw + 0.15 * slide * late + 0.18 * accent.side * echo,
+                roll * accent.tilt + 0.105 * accent.side * late - 0.14 * slide * echo,
+            )
+        }
+        "wriggle" => {
+            // Fold both forearms toward the chin, with the far paw trailing.
+            // Hip and spine roll in the source clip. Rotate each chain about
+            // its elbow so the claws cannot slide away from the wrist.
+            let envelope = curve(0., 0.15, 0.85, 1.);
+            let phase = t * std::f32::consts::TAU * (3. + accent.pace + v as f32 * 0.31);
+            for (j, point, offset) in [
+                (24, Vec3::new(-0.0643, 0.2022, 0.3105), 0.),
+                (18, Vec3::new(0.0606, 0.2022, 0.2949), 1.83),
+            ] {
+                let pivot = mat(m, j).transform_point3(point);
+                let curl = (0.54 + 0.31 * (phase + offset).sin()) * envelope;
+                let delta = Mat4::from_translation(pivot)
+                    * Mat4::from_axis_angle(mat(m, j).x_axis.truncate().normalize(), -curl)
+                    * Mat4::from_translation(-pivot);
+                for part in j..=j + 3 {
+                    put(m, part, delta * mat(m, part));
+                }
+            }
+            m[918] = 0.7 * envelope;
+            (
+                0.18 * envelope * phase.sin(),
+                0.20 * wave,
+                0.19 * envelope * (phase * 0.54).cos(),
+            )
+        }
+        "idle" | "look" | "walk" | "run" | "sprint" | "stalk" | "focus" | "sniff" | "rub"
+        | "eager" => {
+            let watch = matches!(clip, "focus" | "look" | "idle" | "sniff" | "eager");
+            let sway = if watch { 0.13 } else { 0.046 };
+            (
+                0.043 * wave * accent.lean,
+                sway * late * accent.side,
+                0.048 * accent.side * wave,
             )
         }
         "flick" | "recoil" => {
@@ -365,7 +547,27 @@ pub fn expression(m: &mut [f32], clip: &str, t: f32, v: usize, aim: [f32; 2]) {
             let wash = curve(0.22, 0.34, 0.7, 0.81);
             m[918] = wash * (0.71 + 0.23 * lick);
             shift.y = wash * (-0.017 + 0.009 * lick);
-            (wash * 0.05, 0.08 * wash, -0.08 * late)
+            (
+                wash * 0.05,
+                0.08 * wash * accent.tilt,
+                -0.08 * late * accent.lean,
+            )
+        }
+        "launch" | "land" | "jump" | "bound" => {
+            // A small head counter-rotation anticipates the change of pitch.
+            // The arc and the landing frame are entirely driven by physics.
+            let nod = if clip == "land" {
+                0.072 * push
+            } else if clip == "launch" {
+                -0.085 * late
+            } else {
+                -0.063 * wave
+            };
+            (
+                nod * accent.lean,
+                0.055 * accent.side * late,
+                0.04 * wave * accent.tilt,
+            )
         }
         "eat" | "drink" => {
             let lean = curve(0., 0.165, 0.83, 1.);
