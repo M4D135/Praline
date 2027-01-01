@@ -3,3 +3,4 @@ work/
 .DS_Store
 *.app/
 *.glb
+__pycache__/

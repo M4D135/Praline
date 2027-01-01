@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 ./prepare.sh
 app=.build/Praline.app
 mkdir -p "$app/Contents/"{MacOS,Resources}
-swiftc -O -swift-version 5 -target arm64-apple-macosx14.0 -import-objc-header Ferro.h Render.swift Breeds.swift .build/ferro/debug/libferro_rendu.a Art.swift Cat.swift Play.swift Interior.swift Desktop.swift Menu.swift main.swift -o "$app/Contents/MacOS/Praline"
+swiftc -O -swift-version 5 -target arm64-apple-macosx14.0 -import-objc-header Ferro.h Render.swift Breeds.swift Motion.swift .build/ferro/debug/libferro_rendu.a Art.swift Cat.swift Play.swift Interior.swift Desktop.swift Menu.swift main.swift -o "$app/Contents/MacOS/Praline"
 cp Info.plist "$app/Contents/"
 cp Praline.icns "$app/Contents/Resources/"
 mkdir -p "$app/Contents/Resources/Models"

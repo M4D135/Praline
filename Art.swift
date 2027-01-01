@@ -1,6 +1,7 @@
 import AppKit
 
 final class Art {
+    private var animator = Animator()
     private let cache = NSCache<NSString, NSImage>()
     private let root: URL
     private var grips = [String: [[CGFloat]]]()
@@ -8,6 +9,7 @@ final class Art {
     var coat: Coat {
         didSet {
             UserDefaults.standard.set(coat.rawValue, forKey: "Pelage")
+            animator = Animator()
             cache.removeAllObjects()
             load()
         }
@@ -33,6 +35,18 @@ final class Art {
         guard let list = grips[clip], !list.isEmpty else { return CGPoint(x: 0, y: 95) }
         let pair = list[max(0, min(list.count - 1, Int(phase * CGFloat(list.count))))]
         return CGPoint(x: pair[0], y: pair[1])
+    }
+    func animate(_ cat:Cat,point:CGPoint,rubbing:Bool,now:Double) -> NSImage {
+        let (clip,phase,direction) = cat.frame
+        let relative = SIMD2<Float>(Float((point.x-cat.pos.x)*direction/cat.scale),Float((point.y-cat.pos.y)/cat.scale))
+        if let motion = animator.sample(clip,phase:Float(phase),short:!coat.long,point:relative,rubbing:rubbing,now:now,doubleTap:cat.strikes%3==0) {
+            let frame = render(clip,Float(phase),style:coat,motion:motion)
+            let image = NSImage(size:NSSize(width:192,height:144))
+            image.addRepresentation(frame)
+            return image
+        }
+        animator.remember(clip,Float(phase),short:!coat.long)
+        return frame(clip,phase)
     }
     func frame(_ clip: String, _ phase: CGFloat) -> NSImage {
         guard let count = clips[clip], count > 0 else { fatalError("Animation absente — " + clip) }

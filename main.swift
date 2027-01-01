@@ -107,9 +107,10 @@ final class CatView: NSView {
         let scale = c.cat.scale
         travel += hypot(p.x - lastTouch.x, p.y - lastTouch.y) / scale
         self.lastTouch = p
-        if c.cat.action == .held || abs(press.y - p.y) > 19 * scale || (!stroking && travel > 6 && !containsBody(p)) {
+        let lift = abs(press.y-p.y)>20*scale && abs(press.y-p.y)>0.82*abs(press.x-p.x)
+        if c.cat.action == .held || lift || (!stroking && travel>14 && !containsBody(p) && abs(press.y-p.y)>9*scale) {
             c.holdTo(p)
-        } else if travel > 7 && (!stroking || containsBody(p)) {
+        } else if travel > 3.2 && (!stroking || containsBody(p)) {
             let force = travel / max(0.06, event.timestamp - pressedAt)
             c.pet(stroking ? c.cat.spot(p) : touchSpot, force: clampValue(force / 190, 0.75, 2))
             stroking = true
@@ -253,14 +254,15 @@ final class PralineController: NSObject {
         if let t = timer, t.timeInterval == delay { return }
         timer?.invalidate()
         let t = Timer(timeInterval: delay, repeats: true) { [weak self] _ in self?.tick() }
-        t.tolerance = delay * 0.1
+        t.tolerance = delay * 0.025
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }
 
     func display() {
         let (clip, phase, direction) = cat.frame
-        let image = view.art.frame(clip, phase)
+        let aim = yarn?.p ?? (cat.action == .focus ? cat.hunt : nil) ?? NSEvent.mouseLocation
+        let image = view.art.animate(cat,point:aim,rubbing:view.press != nil,now:ProcessInfo.processInfo.systemUptime)
         let shadow =
             cat.pos.y > screen.frame.minY + 2 && cat.action != .held && cat.action != .climb
             && (cat.action != .jump || cat.elapsed + cat.flight < cat.duration)
@@ -370,7 +372,7 @@ final class PralineController: NSObject {
             }
         }
         if cat.action == .held || cat.action == .jump || cat.action == .climb { return }
-        if !cat.icons.isEmpty && cat.wall != nil {
+        if !cat.canClimb && cat.wall != nil {
             cat.wall = nil
             cat.begin(.idle, for: 0.22)
         }
@@ -403,7 +405,7 @@ final class PralineController: NSObject {
 
     func tick() {
         let now = ProcessInfo.processInfo.systemUptime
-        let dt = min(0.12, max(0, now - lastTime))
+        let dt = min(0.045, max(0, now - lastTime))
         lastTime = now
         let p = NSEvent.mouseLocation
         let down = NSEvent.pressedMouseButtons & 1 != 0
@@ -413,7 +415,11 @@ final class PralineController: NSObject {
             nextRead = now + 0.12
         }
         pressed = down
-        if view.press != nil && !down && cat.action != .held { view.press = nil }
+        if let p0 = view.press, !view.stroking, down, cat.onFeet, now-view.pressedAt>0.14,
+            hypot(p0.x-p.x,p0.y-p.y)<7*cat.scale {
+            pet(view.touchSpot)
+            view.stroking = true
+        }
         if !paused && view.press == nil && !popover.isShown {
             if now >= nextCheck {
                 refresh()
@@ -427,6 +433,9 @@ final class PralineController: NSObject {
             cat.update(dt)
         } else if !paused && view.stroking && view.press != nil && cat.action != .held {
             cat.update(dt)
+            if [.arch,.nuzzle].contains(cat.action), cat.elapsed>cat.duration*0.68, now-lastPet<0.44 {
+                cat.elapsed=cat.duration*0.68
+            }
         } else if cat.action == .held {
             cat.elapsed += dt
             if !down {
@@ -435,7 +444,7 @@ final class PralineController: NSObject {
             }
         }
         mouse = p
-        display()
+        if !paused && !popover.isShown { display() }
         if view.press == nil && !down {
             let ignore = !view.containsBody(p)
             if panel.ignoresMouseEvents != ignore { panel.ignoresMouseEvents = ignore }
@@ -462,8 +471,10 @@ final class PralineController: NSObject {
 
     func pet(_ spot: Cat.Spot, force: CGFloat = 1) {
         let now = ProcessInfo.processInfo.systemUptime
-        guard !paused, cat.onFeet, now >= nextStroke else { return }
-        nextStroke = now + 0.74
+        guard !paused, cat.onFeet, cat.action != .recoil else { return }
+        let shifted = (spot == .head && cat.action == .arch) || (spot == .back && cat.action == .nuzzle) || (spot == .tail && cat.action != .flick) || (spot == .belly && cat.action != .belly)
+        guard now>=nextStroke || (shifted && now-lastPet > 0.16) else { return }
+        nextStroke = now + 0.5
         lastPet = now
         nextPlay = now + 1.9
         let previous = cat.action
@@ -522,8 +533,8 @@ final class PralineController: NSObject {
                 cat.respond(to: p)
                 nextPlay = now + (toy == .none ? 2.4 : 0.8)
                 nextChase = now + Double.random(in: 13...28) / cat.playfulness
-            } else if distance < 92 && dy > -14 * cat.scale && dy < 91 * cat.scale && abs(dx) > 20 {
-                cat.strike(p)
+            } else if distance < 106 && dy > -14 * cat.scale && dy < 101 * cat.scale && abs(dx) > 17*cat.scale {
+                if cat.action == .look || distance < 55 { cat.strike(p) } else { cat.respond(to:p) }
                 nextPlay = now + Double.random(in: 1.9...3.1)
             } else if distance < 173 && abs(dy) > 5 && cat.action != .run {
                 attentionTarget = clampValue((dy / cat.scale + 10) / 130, 0, 1)

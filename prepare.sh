@@ -15,8 +15,8 @@ fetch_model work/cat.glb 477bb68dc32066e0c85c8f0cf63afdb4dfd7cb0d197ff1c89a75264
     https://grab3d.com/dl/maine-coon-cat-rigged/maine-coon-cat-rigged.glb
 fetch_model work/domestic.glb 1f6af2bf9d0cb49765c7fd681f9d94cef0f014ddb1a000a2cb5bcc8dd3a8140c \
     https://grab3d.com/dl/cat/cat.glb
-if [[ ! -f work/maine.compact.verts || ! -f work/domestic.verts || Rig.py -nt work/maine.compact.verts ]]; then
-    uv run --no-project --with numpy==2.6.0 python Rig.py
+if [[ ! -f work/maine.compact.verts || ! -f work/domestic.verts || Rig.py -nt work/maine.compact.verts || Sculpt.py -nt work/maine.compact.verts ]]; then
+    uv run --no-project --python 3.13 --with bpy==5.3.1 --with numpy==2.6.0 python Rig.py
 fi
 cargo rustc --locked --manifest-path "$ferro/Cargo.toml" --target-dir "$PWD/.build/ferro" \
     -p ferro-rendu --lib --crate-type staticlib

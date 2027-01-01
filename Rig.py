@@ -58,6 +58,9 @@ chain([1,12,13,15],[.022,.127,.225,.33],p[:,2],(1-w)*(1-rear-front))
 ix = np.argsort(-weights,axis=1)[:,:4]
 weights = np.take_along_axis(weights,ix,axis=1)
 weights /= weights.sum(axis=1,keepdims=True)
+from Sculpt import sculpt
+(work / 'domestic.jpg').write_bytes(block(1))
+p,normals = sculpt(p,normals,block(4),verts[:,6:],work / 'domestic.jpg')
 out = np.empty(len(p),dtype=[('vert','f4',8),('ids','u1',4),('weights','f4',4)])
 out['vert'] = np.hstack([p,normals,verts[:,6:]])
 out['ids'] = ix
@@ -65,7 +68,6 @@ out['weights'] = weights
 assert out.itemsize == 52 and np.isfinite(weights).all()
 out.tofile(work / 'domestic.verts')
 (work / 'domestic.indices').write_bytes(block(4))
-(work / 'domestic.jpg').write_bytes(block(1))
 
 # Vertex clustering for live previews. Preserve UV seams and the denser face mesh.
 def live(prefix, vertex, index):
