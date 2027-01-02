@@ -932,12 +932,12 @@ fn gait_contacts() {
                     let touch = if c < 2 {
                         [0.520, 0.020, 0.715, 0.215]
                     } else {
-                        [0.42, 0.566, 0.056, 0.87]
+                        [0.285, 0.371, 0.006, 0.884]
                     };
                     let u = (t - touch[i]).rem_euclid(1.);
                     let duty = if c >= 2 {
                         if i < 2 {
-                            0.249
+                            0.210
                         } else {
                             0.236
                         }

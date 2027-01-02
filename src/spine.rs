@@ -20,16 +20,18 @@ impl Back {
         let low = clip == "stalk";
         // At collection the hind feet pass under the belly. Extension
         // peaks in suspension, just before the first forefoot lands.
-        let fold = 0.5 - 0.5 * (p + 0.46).cos();
+        let fold = 0.5 - 0.5 * (p + 1.10).cos();
         let (hip, pitch, flex, sway, roll) = if fast {
             let amp = if clip == "sprint" { 0.709 } else { 0.633 };
             (
                 Vec3::new(
                     0.,
-                    0.391 + 0.037 * (p - 0.18).cos() + 0.015 * (2. * p + 1.57).cos(),
+                    0.376 + 0.041 * (p - 0.18).cos() + 0.014 * (2. * p + 1.57).cos(),
                     -0.118 + 0.048 * fold,
                 ),
-                0.129 * (p - 0.92).sin() - 0.036,
+                // The forequarters drop under the impact, then the hind
+                // drive lifts the chest before the extended flight.
+                0.156 * (p - 1.24).sin() - 0.071,
                 -0.099 + amp * fold,
                 0.035 * p.sin(),
                 0.032 * (p + 0.44).sin(),

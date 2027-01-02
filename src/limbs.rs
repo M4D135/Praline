@@ -207,7 +207,7 @@ pub fn solve(
                 },
             )
         };
-        let wrist = if strike {
+        let wrist = if strike || wash.is_some() {
             gait::carpus(short, wrist.x)
         } else {
             wrist
@@ -361,8 +361,8 @@ pub fn solve(
         };
         put(m, side, pivot(shoulder, shoulder0, ra) * mat(idle, side));
         put(m, side + 1, pivot(e, e0, rb) * mat(idle, side + 1));
-        let first = if strike && short {
-            // The ginger mesh splits the radius between two skin groups.
+        let first = if (strike || wash.is_some()) && short {
+            // The short-haired mesh splits the radius between two skin groups.
             // Carry both to the same carpus before turning the toes.
             put(m, side + 2, pivot(e, e0, rb) * mat(idle, side + 2));
             side + 3

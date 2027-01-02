@@ -1,14 +1,14 @@
 // Distances in desktop points at 1x. The contact phase is driven by actual
 // travel, including acceleration and braking. Right-handed bind space: +Z nose.
-#[path = "roux.rs"]
-pub mod roux;
+#[path = "locomotion.rs"]
+pub mod locomotion;
 use super::{mat, put, smooth, Accent, Mat4, Vec3};
 use std::f32::consts::{PI, TAU};
 
 pub fn stride(distance: f32, clip: &str) -> (f32, f32) {
     let (wanted, longest) = match clip {
-        "stalk" => (45., 51.),
-        "walk" => (58., 64.),
+        "stalk" => (57., 61.),
+        "walk" => (63., 64.),
         "sprint" => (143., 158.),
         _ => (133., 149.),
     };
@@ -102,7 +102,7 @@ pub fn posture(m: &mut [f32], clip: &str, t: f32) {
 
 fn contact_phase(t: f32, i: usize, fast: bool) -> f32 {
     let touchdown = if fast {
-        [0.42, 0.566, 0.056, 0.87]
+        [0.285, 0.371, 0.006, 0.884]
     } else {
         [0.520, 0.020, 0.715, 0.215]
     };
@@ -130,14 +130,21 @@ fn fore_origin(near: bool) -> f32 {
 // Each gallop stride has two pairs of contacts separated by two flights.
 // Position and velocity at both ends of a swing match the planted foot.
 fn gallop(t: f32, i: usize) -> (f32, f32, f32) {
-    let duty = if i < 2 { 0.249 } else { fore_duty(true, false) };
+    let duty = if i < 2 { 0.210 } else { fore_duty(true, false) };
     let u = contact_phase(t, i, true);
     let swing = ((u - duty) / (1. - duty)).max(0.);
-    let lift = (PI * swing).sin().powi(2);
+    // The tarsus recoils early: the rear pads are already travelling
+    // backwards when the forelegs reach full extension.
+    let recovery = if i < 2 {
+        swing + 0.108 * (PI * swing).sin()
+    } else {
+        swing
+    };
+    let lift = (PI * recovery).sin().powi(2);
     // Push back during the first half of recovery, fold under the
     // abdomen in the second. The forelimbs reverse that sequence.
     let sweep = if i < 2 {
-        -0.058 - 0.254 * (PI * swing).cos()
+        -0.152 - 0.256 * (PI * recovery).cos()
     } else {
         0.111 - 0.201 * (PI * swing).cos()
     };
@@ -163,8 +170,8 @@ fn joint(root: Vec3, distal: Vec3, a: f32, b: f32, bend: f32) -> (Vec3, Vec3) {
         // The three-link hind chain already resolved its reach at the hock.
         d.length()
     } else {
-        let limit = (a + b) * 0.99;
-        let knee = 0.039;
+        let limit = (a + b) * 0.996;
+        let knee = 0.029;
         let deficit = (limit - d.length()).clamp(-knee, knee);
         d.length().min(limit - knee).max((a - b).abs() + 0.001) + knee
             - (deficit + knee).powi(2) / (4. * knee)
@@ -268,7 +275,7 @@ fn foot(t: f32, i: usize, low: bool) -> (f32, f32, f32) {
 }
 
 pub fn place(m: &mut [f32], short: bool, clip: &str, t: f32, distance: f32, accent: Accent) {
-    place_profile(m, short, clip, t, distance, accent, false);
+    place_profile(m, short, clip, t, distance, accent, Default::default());
 }
 
 pub fn place_profile(
@@ -278,12 +285,12 @@ pub fn place_profile(
     t: f32,
     distance: f32,
     accent: Accent,
-    ginger: bool,
+    form: locomotion::Form,
 ) {
     let fast = matches!(clip, "run" | "sprint");
     let moving = fast || matches!(clip, "walk" | "stalk");
-    if moving && ginger {
-        roux::balance(m, clip, t);
+    if moving {
+        locomotion::balance(m, clip, t, form);
     }
     let supporting = matches!(clip, "catch" | "swat");
     let spring = matches!(clip, "launch" | "land");
@@ -302,9 +309,9 @@ pub fn place_profile(
     } else if fast {
         133.
     } else if low {
-        45.
+        57.
     } else {
-        58.
+        63.
     };
     for (i, (_, pad)) in pads(short).into_iter().enumerate() {
         let near = i % 2 == 1;
@@ -318,9 +325,9 @@ pub fn place_profile(
         };
         let rise = if fast {
             if i < 2 {
-                13.4 + 2.3 * (PI * swing).cos()
+                15.7 + 7.3 * (PI * swing).cos()
             } else {
-                12.9
+                13.8
             }
         } else if low {
             4.7
@@ -383,27 +390,28 @@ pub fn place_profile(
         let light = (-sign * pet).max(0.);
         let mut paw = Vec3::new(sign * (0.065 + 0.016 * pivot), 0., 0.328 + 0.021 * pivot);
         let mut y = h + 4.4 * pivot + light * light * 3.1;
-        let fore = (ginger && moving).then(|| roux::Foreleg::new(t, i, fast, low, span, swing));
+        let fore = moving.then(|| locomotion::Foreleg::new(t, i, fast, low, span, swing, form));
         if let Some(leg) = &fore {
             paw.x += leg.outward;
             x += leg.travel;
             y += leg.lift;
         }
         if !turning && !spring && cs > 0.4 {
-            let at = fore_origin(near);
+            let at = fore_origin(near)
+                + if moving {
+                    0.
+                } else if near {
+                    1.4
+                } else {
+                    -0.75
+                };
             let dx = 12. + m[921] * 0.5;
             paw.z = ((at + dx + x + 1.4 * light) / 112. - sn * paw.x) / cs;
         }
         paw.y = (floor + (y + if near { 0.99 } else { 1.77 }) / 112. - up.dot(paw)) / ct;
         // A compliant wrist folds just after lift, opens before touchdown.
         // Lock the sole through stance, even when the shoulder overtakes it.
-        let curl = if let Some(leg) = &fore {
-            leg.curl
-        } else if fast {
-            lift * (0.88 + 1.87 * (PI * swing).cos()).max(-0.31)
-        } else {
-            lift * (0.74 + 0.56 * (PI * swing).cos())
-        };
+        let curl = fore.as_ref().map_or(0., |leg| leg.curl);
         let rot = Mat4::from_rotation_x(curl);
         let wrist = carpus(short, pad.x);
         let elbow = Vec3::new(
@@ -418,32 +426,19 @@ pub fn place_profile(
         let center = mat(m, if moving { 15 } else { j }).transform_point3(root);
         // The scapula leads the paw. Avoid a sudden reversal of the
         // shoulder when the wrist comes past the sternum.
-        let glide = if fore.is_some() {
-            0.
-        } else if fast {
-            let advance = gallop(t + 0.025, i).0 * span;
-            7.4 * (advance / 20.).tanh() - 3.65 * lift
-        } else if moving {
-            9.1 * (foot(t + 0.019, i, low).0 * span / 18.).tanh()
-        } else {
-            0.
-        };
-        let z = if supporting || spring {
+        let z = if moving || supporting || spring {
             center.z
         } else if turning {
             0.334
-        } else if moving {
-            center.z + glide / 112.
         } else {
-            0.337 + (0.5 * m[921] + glide) / 112.
+            0.337 + 0.5 * m[921] / 112.
         };
-        let line = if low {
-            0.281
-        } else if clip == "focus" {
-            0.354 - 0.039 * smooth((t - 0.18) / 0.67)
-        } else {
-            0.354
-        };
+        let line = 0.373 + form.height()
+            - if clip == "focus" {
+                0.052 * smooth((t - 0.18) / 0.67)
+            } else {
+                0.
+            };
         let weight = if moving {
             0.006 * sign * (TAU * t).sin()
         } else {
@@ -468,7 +463,7 @@ pub fn place_profile(
         // never by detaching the foot or stretching the radius.
         let base = base + fore.map_or(Vec3::ZERO, |leg| leg.shoulder);
         let (shoulder, hinge) = joint(base, carpus, upper, lower, 1.);
-        let link = if ginger { roux::link } else { map };
+        let link = locomotion::link;
         put(m, j, link(root, elbow, shoulder, hinge));
         put(m, j + 1, link(elbow, wrist, hinge, carpus));
         let hand = Mat4::from_translation(paw) * rot * Mat4::from_translation(-pad);
@@ -656,7 +651,7 @@ mod tests {
         for short in [false, true] {
             for (clip, span) in [
                 ("walk", 64.),
-                ("stalk", 51.),
+                ("stalk", 61.),
                 ("run", 133.),
                 ("sprint", 158.),
             ] {

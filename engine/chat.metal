@@ -86,6 +86,8 @@ vertex Out skinMesh(uint i [[vertex_id]], const device Vertex* mesh [[buffer(0)]
     dualQ *= invLen;
     float3 q = realQ.xyz;
     float3 translation=2.*(realQ.w*dualQ.xyz-dualQ.w*q+cross(q,dualQ.xyz));
+    // Keep a common anatomical coordinate for the surface and its fibres.
+    float3 restCoat = bind;
     float fibre = 0.;
     float3 restN = float3(v.n);
     float3 lay = mix(float3(0,-.55,-.84),float3(0,-1.,-.12),1.-smoothstep(.20,.34,bind.y));
@@ -138,6 +140,27 @@ vertex Out skinMesh(uint i [[vertex_id]], const device Vertex* mesh [[buffer(0)]
         p.z += blade*glide.z*.30;
         p.y += blade*(.21*glide.y-.24*glide.z+.006);
         p.x += side*blade*(.003+.07*abs(glide.z));
+    }
+    // Carry the dorsal neck along a continuous line between the withers
+    // and the back of the skull. Dual-quaternion skinning alone can leave
+    // a trough where the head counter-rotates against a flexing spine.
+    if (cam.z<0. && restCoat.y>.403 && restCoat.z>.188 && restCoat.z<.393) {
+        float3 withers = (bones[13]*float4(0,.485,.188,1)).xyz;
+        float3 skull = (bones[55]*float4(.002,.608,.393,1)).xyz;
+        float3 dorsal = (bones[56]*float4(0,1,0,0)).xyz;
+        float t = (restCoat.z-.188)/.205;
+        float ridge = .485+.123*t*t;
+        float weight = smoothstep(-.086,-.013,restCoat.y-ridge);
+        weight *= 1.-smoothstep(.021,.088,abs(restCoat.x));
+        weight *= smoothstep(0.,.39,t)*(1.-smoothstep(.74,1.,t));
+        float3 guide = mix(withers,skull,t);
+        // Do not flatten the hair tips against the guide. Displace the
+        // skin and its fibres by the same amount, even in a deep crouch.
+        float3 strand = bind-restCoat;
+        float3 root = p-strand-2.*cross(q,cross(q,strand)+realQ.w*strand);
+        float relief = dot(guide-root,dorsal)+restCoat.y-ridge;
+        weight *= smoothstep(.036,.16,skull.z-withers.z);
+        p += dorsal*weight*clamp(relief,-.018,.043);
     }
     // A swept, tapered tail keeps the radius through deep bends between joints.
     float tail = dot(float4(v.j>=uchar4(50)),float4(v.w));

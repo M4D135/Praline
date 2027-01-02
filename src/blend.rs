@@ -163,6 +163,14 @@ impl Blend {
         }
     }
 
+    pub fn progress(&self) -> f32 {
+        if self.duration > 0. {
+            (self.elapsed / self.duration).min(1.)
+        } else {
+            1.
+        }
+    }
+
     pub fn camera(&self, m: &mut [f32], f: f32) {
         if f >= 1. {
             return;

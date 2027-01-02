@@ -102,9 +102,15 @@ impl Wash {
         } else if deep {
             0.51
         } else {
-            0.41
+            0.31
         };
-        let twist = if deep { -0.85 } else { -0.09 };
+        let twist = if deep {
+            -0.85
+        } else if face {
+            -0.09
+        } else {
+            -0.34
+        };
         for (i, k) in [
             (12, 0.26),
             (13, 0.5),
@@ -150,7 +156,14 @@ impl Wash {
                 1.19 - 0.26 * self.sweep,
                 0.17 + 0.19 * self.sweep,
             ),
-            2 => (Vec3::new(-0.125, 0.442, 0.286), -1.67, 1.18, 0.18),
+            2 => {
+                // Reach around the outside of the shoulder. The muzzle
+                // follows the upper arm, leaving room for the folded neck.
+                let shoulder = mat(m, 23).transform_point3(Vec3::new(-0.068, 0.34, 0.342));
+                let coat = if short { 0.046 } else { 0.061 };
+                let offset = Vec3::new(-coat, -0.039 + 0.014 * pulse, 0.062 + 0.014 * pulse);
+                (shoulder + offset, -2.13 + 0.15 * pulse, 0.82, 0.19)
+            }
             3 => (
                 mat(m, 12).transform_point3(Vec3::new(-0.19, 0.379, 0.182))
                     + Vec3::new(-0.049, 0.021 * pulse, 0.046),
@@ -173,14 +186,25 @@ impl Wash {
             pitch + 0.125 * lick,
             roll + 0.073 * pulse,
         );
-        let tip = target + Vec3::new(0., -0.029 * lick, 0.012 * lick);
+        let tip = target
+            + if self.mode == 2 {
+                Vec3::new(0.012, -0.016, -0.025) * lick
+            } else {
+                Vec3::new(0., -0.029, 0.012) * lick
+            };
         let head = mat(m, 55);
         let new_rot = Quat::from_mat4(&head).normalize().slerp(q, w);
         let moved = head.transform_point3(mouth).lerp(tip, w);
 
         let neck = mat(m, 56);
         let neck_point = Vec3::new(0., 0.449, 0.374);
-        let coupling = if deep { 0.56 } else { 0.68 };
+        let coupling = if deep {
+            0.56
+        } else if face {
+            0.68
+        } else {
+            0.55
+        };
         let mut start = Quat::from_mat4(&neck).normalize();
         let mut root = neck.transform_point3(neck_point);
         if deep {
@@ -340,5 +364,34 @@ fn wipes_follow_licks_and_leave_a_supporting_paw() {
             assert!((w.foot(false, rest, Vec2::ZERO, 0.).0.y - 2.55).abs() < 0.01);
         }
         assert_eq!(wipes, [1, 2, 0, 0, 0][mode]);
+    }
+}
+
+#[test]
+fn shoulder_lick_follows_the_moving_forequarter() {
+    for short in [false, true] {
+        let local = Vec3::new(-0.068, 0.34, 0.342);
+        for k in 32..=68 {
+            let t = k as f32 / 100.;
+            let wash = Wash::new(t, 2, Accent::default());
+            let mut last = None;
+            for shift in [-0.04, 0.04] {
+                let mut m = [0.; 944];
+                for j in 0..57 {
+                    put(&mut m, j, Mat4::IDENTITY);
+                }
+                put(&mut m, 23, Mat4::from_translation(Vec3::Z * shift));
+                wash.apply(&mut m, short, t);
+                let shoulder = mat(&m, 23).transform_point3(local);
+                let mouth = mat(&m, 55).transform_point3(super::muzzle(short));
+                let gap = mouth - shoulder;
+                assert!(gap.x < -0.03 && gap.y < 0. && gap.z > 0.);
+                assert!(gap.length() < 0.12);
+                if let Some(previous) = last {
+                    assert!(gap.distance(previous) < 1e-5);
+                }
+                last = Some(gap);
+            }
+        }
     }
 }
