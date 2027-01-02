@@ -506,10 +506,14 @@ impl Host {
         }
     }
     pub fn hide(&self, i: usize) {
+        // Detached panels are allocated lazily on the first paint.
+        let Some(panel) = self.panels.get(i) else {
+            return;
+        };
         unsafe {
-            let visible: BOOL = msg_send![self.panels[i].window, isVisible];
+            let visible: BOOL = msg_send![panel.window, isVisible];
             if visible == YES {
-                let _: () = msg_send![self.panels[i].window,orderOut:NIL];
+                let _: () = msg_send![panel.window,orderOut:NIL];
             }
         }
     }

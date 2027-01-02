@@ -2,6 +2,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod affect;
 mod art;
+mod awake;
 #[cfg(target_os = "macos")]
 mod ax;
 mod bench;
@@ -243,6 +244,7 @@ fn pose(l: &mut Life, a: &mut Actor, dt: f32, pointer: [f32; 2]) -> (RgbaImage, 
     a.character(l.cfg.female, warmth, l.cat.bond.condition as f32);
     a.scale = s;
     a.stride = l.stride().1;
+    a.intent = l.intent;
     a.signals = tail::Signals::live(l);
     a.angle = l.depth.angle(clip, t);
     let mut cat = a.frame(clip, t, l.variant, dt, l.aim);
@@ -432,6 +434,10 @@ fn preview(root: &Path, library: &Path, cats: &[Profile]) -> Result<(), String> 
         ui.render(&mut canvas, &l, cats, -1);
         assert!(matches!(canvas.hit(tab, 375., 73.), Some(Cmd::Close)));
         assert!(matches!(canvas.hit(tab, 355., 574.), Some(Cmd::AttachAll)));
+        if tab == 3 {
+            let y = if cfg!(windows) { 235. } else { 322. };
+            assert!(matches!(canvas.hit(3, 404., y), Some(Cmd::Awake)));
+        }
         if tab == 9 {
             assert!(matches!(canvas.hit(9, 83., 212.), Some(Cmd::Emotion(7))));
         }
@@ -502,6 +508,11 @@ fn run() -> Result<(), String> {
     }
     let mut host = platform::Host::new();
     let mut cfg = settings();
+    let mut awake = awake::Awake::default();
+    if let Err(message) = awake.set(cfg.awake) {
+        cfg.awake = false;
+        platform::alert(message);
+    }
     if std::env::args().any(|a| a == "--outside") {
         cfg.inside = false;
     }
@@ -590,7 +601,7 @@ fn run() -> Result<(), String> {
                     for i in 0..2 {
                         host.hide(i);
                     }
-                    desk.suspend(&host);
+                    desk.suspend(|i| host.hide(i));
                     pet = false;
                     displayed = None;
                     if l.held {
@@ -726,6 +737,13 @@ fn run() -> Result<(), String> {
                         l.ball = [l.x + 70. * l.cfg.size, l.y - 85.];
                         l.speed = [-66., 0.];
                         host.hide(1);
+                    }
+                    Cmd::Awake => {
+                        match awake.set(!l.cfg.awake) {
+                            Ok(()) => l.cfg.awake ^= true,
+                            Err(message) => platform::alert(message),
+                        }
+                        desk.invalidate();
                     }
                     Cmd::Toggle(k) => match k {
                         5 => l.cfg.auto_check ^= true,

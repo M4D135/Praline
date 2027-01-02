@@ -582,10 +582,11 @@ fn repeated_strokes() {
             [0.25, 0.46, 0.74].map(|t| (t, pose((t * (len - 1) as f32).round() as usize)));
         let mut paths = std::collections::HashSet::new();
         let mut worst = 0_f32;
-        let mut style = crate::gesture::Variety::default();
+        let mut style = crate::limbs::petting::Memory::default();
         for _ in 0..1_000_000 {
-            let variant = style.pick(0);
-            let accent = Accent::sample(&mut rng, 0.74);
+            let variant = style.choose(0, false, 0.74, 0.1);
+            let mut accent = Accent::sample(&mut rng, 0.74);
+            accent.touch = variant;
             let mut path = [0i16; 6];
             for (i, (t, source)) in samples.iter().enumerate() {
                 let mut m = *source;
@@ -929,7 +930,9 @@ fn gait_contacts() {
                 }
                 let mut lowest = f32::INFINITY;
                 for (i, [x, y]) in a.pads.into_iter().enumerate() {
-                    let touch = if c < 2 {
+                    let touch = if c == 1 {
+                        [0.460, -0.040, 0.715, 0.215]
+                    } else if c < 2 {
                         [0.520, 0.020, 0.715, 0.215]
                     } else {
                         [0.285, 0.371, 0.006, 0.884]

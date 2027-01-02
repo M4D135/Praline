@@ -138,29 +138,32 @@ vertex Out skinMesh(uint i [[vertex_id]], const device Vertex* mesh [[buffer(0)]
         float3 thorax = (bones[15]*float4(bind,1)).xyz;
         p = mix(p,thorax,.27*blade);
         p.z += blade*glide.z*.30;
-        p.y += blade*(.21*glide.y-.24*glide.z+.006);
+        p.y += blade*(.18*glide.y-.13*glide.z+.002);
         p.x += side*blade*(.003+.07*abs(glide.z));
     }
-    // Carry the dorsal neck along a continuous line between the withers
-    // and the back of the skull. Dual-quaternion skinning alone can leave
-    // a trough where the head counter-rotates against a flexing spine.
-    if (cam.z<0. && restCoat.y>.403 && restCoat.z>.188 && restCoat.z<.393) {
-        float3 withers = (bones[13]*float4(0,.485,.188,1)).xyz;
-        float3 skull = (bones[55]*float4(.002,.608,.393,1)).xyz;
-        float3 dorsal = (bones[56]*float4(0,1,0,0)).xyz;
-        float t = (restCoat.z-.188)/.205;
-        float ridge = .485+.123*t*t;
-        float weight = smoothstep(-.086,-.013,restCoat.y-ridge);
-        weight *= 1.-smoothstep(.021,.088,abs(restCoat.x));
-        weight *= smoothstep(0.,.39,t)*(1.-smoothstep(.74,1.,t));
-        float3 guide = mix(withers,skull,t);
-        // Do not flatten the hair tips against the guide. Displace the
-        // skin and its fibres by the same amount, even in a deep crouch.
+    // The withers and the occiput do not rotate about the same pivot.
+    // Carry the dorsal skin on a spline between them. Measure its depth
+    // below the rest contour, keeping the guard hairs off the skin.
+    bool shorthair = cam.z<0.;
+    float begin = shorthair ? .161 : .149;
+    float end = shorthair ? .392 : .328;
+    if(restCoat.y>.33 && restCoat.z>begin && restCoat.z<end) {
+        float3 withers = (bones[13]*float4(0,shorthair?.485:.454,begin,1)).xyz;
+        float3 skull = (bones[55]*float4(0,shorthair?.623:.597,end,1)).xyz;
+        float t = (restCoat.z-begin)/(end-begin);
+        float ridge = shorthair
+            ? .48+.055*smoothstep(.22,.74,t)+.089*smoothstep(.70,1.04,t)
+            : .452+.034*smoothstep(.17,.53,t)+.11*smoothstep(.50,.97,t);
+        float weight = smoothstep(-.105,-.017,restCoat.y-ridge);
+        weight *= 1.-smoothstep(.028,.102,abs(restCoat.x));
+        weight *= smoothstep(0.,.33,t)*(1.-smoothstep(.78,1.,t));
+        weight *= smoothstep(.032,.15,skull.z-withers.z);
         float3 strand = bind-restCoat;
         float3 root = p-strand-2.*cross(q,cross(q,strand)+realQ.w*strand);
-        float relief = dot(guide-root,dorsal)+restCoat.y-ridge;
-        weight *= smoothstep(.036,.16,skull.z-withers.z);
-        p += dorsal*weight*clamp(relief,-.018,.043);
+        float u = saturate((root.z-withers.z)/max(.032,skull.z-withers.z));
+        float h = mix(withers.y,skull.y,u*u*(1.76-.76*u));
+        float relief = h-root.y+min(.004,restCoat.y-ridge);
+        p.y += weight*clamp(relief,-.051,.045);
     }
     // A swept, tapered tail keeps the radius through deep bends between joints.
     float tail = dot(float4(v.j>=uchar4(50)),float4(v.w));

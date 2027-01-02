@@ -11,6 +11,7 @@ use glam::Quat;
 // Read once when selecting a cat. The step clock still follows actual travel.
 #[derive(Clone, Copy, Default)]
 pub struct Form {
+    pub intent: super::Intent,
     neck: f32,
     chest: f32,
     legs: f32,
@@ -31,6 +32,7 @@ impl Form {
             (value.unwrap_or(1.) - 1.).clamp(-0.4, 0.3)
         };
         Self {
+            intent: Default::default(),
             neck: delta(6),
             chest: delta(7),
             legs: delta(9),
@@ -50,6 +52,36 @@ pub(super) fn balance(m: &mut [f32], clip: &str, t: f32, form: Form) {
     let fast = matches!(clip, "run" | "sprint");
     let low = clip == "stalk";
     let p = TAU * t;
+    let intent = if clip == "walk" {
+        form.intent
+    } else {
+        super::Intent::Roam
+    };
+    let [_, _, _, _, _, chest, head, pitch] = intent.parameters();
+    let clock = m[937];
+    // An investigatory sweep spans multiple steps. It must not be
+    // phase-locked to either paw or reset at the stride boundary.
+    let (scan, dip) = match intent {
+        super::Intent::Inspect => (-0.19 * (clock * 2.9).sin(), 0.022 * (clock * 4.3).sin()),
+        super::Intent::Withdraw => (-0.44 * (0.5 + 0.5 * (clock * 3.1).cos()), 0.),
+        super::Intent::Greet => (
+            -0.17 + 0.06 * (clock * 3.7).sin(),
+            0.008 * (clock * 3.5).sin(),
+        ),
+        _ => (0., 0.),
+    };
+    for (j, w) in [
+        (12, 0.22),
+        (13, 0.46),
+        (14, 0.82),
+        (15, 1.),
+        (16, 1.),
+        (22, 1.),
+        (48, 0.46),
+        (49, 0.46),
+    ] {
+        shift(m, j, Vec3::Y * chest * w);
+    }
     let withers = Vec3::new(0., 0.401, 0.322);
     let bind = if short {
         Vec3::new(0.002, 0.518, 0.458)
@@ -65,13 +97,13 @@ pub(super) fn balance(m: &mut [f32], clip: &str, t: f32, form: Form) {
     } else if low {
         0.307 + 0.004 * (2. * p - 0.81).cos()
     } else {
-        0.387 + 0.008 * (2. * p - 0.92).cos()
+        0.405 + 0.006 * (2. * p - 0.92).cos()
     };
-    let rise = rise + form.height() + if short { 0. } else { 0.009 };
+    let rise = rise + head + dip + form.height() + if short { 0. } else { 0.009 };
     let length =
         (if fast { 0.162 } else { 0.153 }) + 0.044 * form.neck - if short { 0. } else { 0.012 };
     let dy = (rise - base.y).clamp(-0.094, 0.115);
-    let axis = Quat::from_rotation_y(0.052 * (p - 0.56).sin());
+    let axis = Quat::from_rotation_y(0.052 * (p - 0.56).sin() + 0.37 * scan);
     let poll = base + axis * Vec3::new(0., dy, (length * length - dy * dy).sqrt());
     let nod = if fast {
         0.044 * (p - 0.27).cos()
@@ -79,8 +111,8 @@ pub(super) fn balance(m: &mut [f32], clip: &str, t: f32, form: Form) {
         0.023 * (2. * p - 1.).cos()
     };
     let q = Quat::from_rotation_z(0.026 * (p - 0.72).sin())
-        * Quat::from_rotation_y(0.024 * (p - 0.83).sin())
-        * Quat::from_rotation_x(nod + if low { 0.057 } else { 0.019 })
+        * Quat::from_rotation_y(0.024 * (p - 0.83).sin() + scan)
+        * Quat::from_rotation_x(nod + pitch + if low { 0.057 } else { 0.019 })
         * Quat::from_mat4(&mat(m, 55)).normalize();
     put(m, 55, Mat4::from_rotation_translation(q, poll - q * bind));
     // The cervical rings rotate about the dorsal contour. Following only
@@ -95,7 +127,7 @@ pub(super) fn balance(m: &mut [f32], clip: &str, t: f32, form: Form) {
     let end = mat(m, 55).transform_point3(occiput);
     let rotation = Quat::from_rotation_arc((occiput - back).normalize(), (end - start).normalize());
     let top = back.lerp(occiput, 0.392);
-    let arch = 0.005 + 0.042 * (start.y - end.y).max(0.);
+    let arch = 0.001 + 0.016 * (start.y - end.y).max(0.);
     let target = start.lerp(end, 0.392) + Vec3::Y * arch;
     put(
         m,
@@ -147,7 +179,7 @@ impl Foreleg {
         } else if low {
             (0.665, 5.9)
         } else {
-            (0.594, 7.1)
+            (form.intent.parameters()[2] - 0.041, 6.8)
         };
         let a = (u + if fast { 0.07 } else { 0.037 }).fract();
         let f = if a < end {
@@ -165,12 +197,12 @@ impl Foreleg {
         } else if low {
             0.004
         } else {
-            0.034 - 0.024 * push
+            0.019 - 0.016 * push
         };
         let advance = if fast {
             0.006 - 0.057 * reach
         } else {
-            0.018 - 0.017 * push
+            0.012 - 0.015 * push
         };
         Self {
             travel: travel * span,
@@ -212,7 +244,15 @@ impl Transfer {
         }
     }
 
-    pub fn begin(&mut self, blend: &mut Blend, from: &str, to: &str, dt: f32, stride: f32) {
+    pub fn begin(
+        &mut self,
+        blend: &mut Blend,
+        from: &str,
+        to: &str,
+        dt: f32,
+        stride: f32,
+        intent: super::Intent,
+    ) {
         *self = Self::default();
         if from.is_empty() || dt > 0.15 || !(moving(from) || moving(to)) {
             return;
@@ -270,7 +310,11 @@ impl Transfer {
             return;
         }
         let (st, ct) = source[913].sin_cos();
-        let duty = fore_duty(fast, to == "stalk");
+        let duty = if to == "walk" {
+            intent.parameters()[2]
+        } else {
+            fore_duty(fast, to == "stalk")
+        };
         for i in [2, 3] {
             let (j, pad) = pads(!self.long)[i];
             let p = mat(source, j).transform_point3(pad);
@@ -402,7 +446,7 @@ impl Transfer {
 
 // Keep even sub-degree rotations near the bind direction. Rounding
 // those to identity can leave a measurable gap at the wrist.
-pub(super) fn link(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> Mat4 {
+pub(crate) fn link(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> Mat4 {
     let source = (b - a).normalize();
     let target = (d - c).normalize();
     let w = 1. + source.dot(target);
@@ -570,7 +614,14 @@ mod tests {
             let mut blend = Blend::default();
             let mut transfer = Transfer::default();
             blend.begin(&last, "walk", "idle");
-            transfer.begin(&mut blend, "walk", "idle", 1. / 120., 0.);
+            transfer.begin(
+                &mut blend,
+                "walk",
+                "idle",
+                1. / 120.,
+                0.,
+                Default::default(),
+            );
             let first = transfer.first_step.unwrap();
             let (j, pad) = pads(short)[5 - first];
             let plant = mat(&last, j).transform_point3(pad);
@@ -613,7 +664,7 @@ mod tests {
                     ("idle", 0., 0.35),
                 ] {
                     blend.begin(&last, from, to);
-                    transfer.begin(&mut blend, from, to, dt, span);
+                    transfer.begin(&mut blend, from, to, dt, span, Default::default());
                     let anchor = transfer
                         .planted
                         .as_ref()

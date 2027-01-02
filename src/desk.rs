@@ -199,11 +199,14 @@ impl Desk {
         }
     }
     #[cfg(target_os = "macos")]
-    pub fn suspend(&mut self, host: &Host) {
+    pub fn suspend(&mut self, mut hide: impl FnMut(usize)) {
         self.drag = None;
-        for &i in &self.order {
-            host.hide(2 + i);
-            self.views[i].drawn = None;
+        // A restored tab can exist before any native window has been
+        // painted. Also hide views closed since the previous paint.
+        for (i, v) in self.views.iter_mut().enumerate() {
+            if v.drawn.take().is_some() {
+                hide(2 + i);
+            }
         }
     }
     pub fn input(
@@ -357,6 +360,27 @@ impl Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn startup_locked_with_detached_panels() {
+        let area = Rect::new(0., 35., 1710., 1050.);
+        let mut cfg = Settings::default();
+        let mut d = Desk::new(&cfg, area, 9);
+        d.open(&cfg, area, 620., 0.);
+        d.detach(9, area, &mut cfg, None);
+        d.detach(7, area, &mut cfg, None);
+        let mut d = Desk::new(&cfg, area, 0);
+        assert_eq!(d.order.len(), 2);
+        d.suspend(|_| panic!("tab was never painted"));
+        let i = slot(9);
+        d.views[i].drawn = d.views[i].rect;
+        let mut hidden = vec![];
+        d.suspend(|j| hidden.push(j));
+        d.suspend(|j| hidden.push(j));
+        assert_eq!(hidden, [i + 2]);
+        assert!(d.views[i].drawn.is_none());
+        assert!(d.views[i].rect.is_some());
+    }
     #[test]
     fn detach_recall_group_and_restore_without_duplicates() {
         let area = Rect::new(0., 35., 1710., 1050.);

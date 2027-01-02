@@ -43,6 +43,7 @@ pub enum Cmd {
     Page(usize),
     Size(f32),
     Toggle(usize),
+    Awake,
     Toy(usize),
     #[cfg(target_os = "macos")]
     Grant,
@@ -297,7 +298,7 @@ impl Ui {
     fn btn(&mut self, r: [i32; 4], text: &str, cmd: Cmd, selected: bool) {
         let [x, y, w, h] = r;
         let tab = matches!(cmd, Cmd::Tab(_)) && y == 58;
-        let toggle = matches!(cmd, Cmd::Toggle(_));
+        let toggle = matches!(cmd, Cmd::Toggle(_) | Cmd::Awake);
         if tab {
             self.rect(x, y, w, h, 4, if selected { CARD } else { 0xe7edfa });
             if selected {
@@ -1207,26 +1208,49 @@ impl Ui {
                     )
                 }
                 let rows = [
-                    ("Icônes du Bureau", cfg.desktop),
-                    ("Rebords des fenêtres", cfg.windows),
-                    ("Éléments dans les apps", cfg.inside),
-                    ("Sons du chat", cfg.sound),
                     #[cfg(target_os = "macos")]
-                    ("Mouvements à proximité", cfg.motion),
-                ];
-                for (i, (label, on)) in rows.iter().enumerate() {
-                    let y = 169 + i as i32 * 34;
+                    ("Icônes du Bureau", cfg.desktop, Toggle(0)),
+                    ("Rebords des fenêtres", cfg.windows, Toggle(1)),
+                    #[cfg(target_os = "macos")]
+                    ("Éléments dans les apps", cfg.inside, Toggle(2)),
+                    ("Sons du chat", cfg.sound, Toggle(3)),
+                    #[cfg(target_os = "macos")]
+                    ("Mouvements à proximité", cfg.motion, Toggle(4)),
+                    #[cfg(target_os = "macos")]
+                    ("Garder le Mac éveillé", cfg.awake, Awake),
                     #[cfg(windows)]
-                    if i == 0 || i == 2 {
-                        continue;
-                    }
+                    ("Garder le PC éveillé", cfg.awake, Awake),
+                ];
+                for (i, (label, on, command)) in rows.into_iter().enumerate() {
+                    let y = 165 + i as i32 * 29;
                     self.text(22, y + 6, 16, INK, label, true, 295);
                     self.btn(
-                        [361, y, 100, 28],
-                        if *on { "Activé" } else { "Désactivé" },
-                        Toggle(i),
-                        *on,
+                        [361, y, 100, 26],
+                        if on { "Activé" } else { "Désactivé" },
+                        command,
+                        on,
                     )
+                }
+                #[cfg(windows)]
+                {
+                    self.text(
+                        22,
+                        267,
+                        14,
+                        SUB,
+                        "L’écran peut s’éteindre et la session se verrouiller.",
+                        false,
+                        440,
+                    );
+                    self.text(
+                        22,
+                        290,
+                        14,
+                        SUB,
+                        "Quitter Praline rétablit la veille automatique.",
+                        false,
+                        440,
+                    );
                 }
                 self.rect(20, 344, 443, 86, 10, CARD);
                 #[cfg(target_os = "macos")]

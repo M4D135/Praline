@@ -20,17 +20,17 @@ impl Wash {
         let sit = gate(0., 0.166, 0.834, 1.);
         let lean = gate(0.106, 0.32, 0.688, 0.913);
         let paw = if v < 2 {
-            gate(0.17, 0.3, 0.76, 0.856)
+            gate(0.149, 0.302, 0.742, 0.883)
         } else {
             0.
         };
-        let late = accent.side * 0.014;
+        let late = accent.side * 0.018;
         let wipe = |start: f32| {
             gate(
                 start + late,
                 start + 0.052 + late,
                 start + 0.066 + late,
-                start + 0.143 + late,
+                start + 0.154 + late,
             )
         };
         let sweep = if v < 2 {
@@ -43,7 +43,9 @@ impl Wash {
         } else {
             0.
         };
-        let cycle = t * std::f32::consts::TAU * (10.3 + accent.tilt * 1.6) + 0.36 * (t * 19.).sin();
+        let cycle = t * std::f32::consts::TAU * (10.3 + accent.tilt * 1.6)
+            + 0.59 * (t * 19.).sin()
+            + 0.28 * (t * 34. + accent.side).cos();
         let licking = gate(0.274, 0.31, 0.706, 0.765)
             * (1. - sweep.max(brush))
             * (1. - gate(0.495, 0.51, 0.536, 0.56));
@@ -71,13 +73,13 @@ impl Wash {
         // Hold the wrist below the chin. The returning stroke travels
         // down and forward from the ear rather than retracing its ascent.
         let goal = Vec2::new(
-            s.x + 20.5 - 4.7 * self.sweep + 3.1 * self.brush,
-            floor + 24. + 21. * self.sweep - 3. * self.brush,
+            s.x + 19.7 - 5.2 * self.sweep + 3.1 * self.brush - 0.62 * self.lick,
+            floor + 24.3 + 19.5 * self.sweep - 3. * self.brush + 0.51 * self.lick,
         );
         let arc = self.paw * (1. - self.paw);
         (
-            base.lerp(goal, self.paw) + Vec2::X * (24. * arc),
-            0.48 - self.paw * (0.58 - 0.12 * self.sweep),
+            base.lerp(goal, self.paw) + Vec2::X * (14. * arc),
+            0.48 - self.paw * (0.79 - 0.26 * self.sweep + 0.08 * self.brush),
         )
     }
     pub fn apply(&self, m: &mut [f32], short: bool, t: f32) {
@@ -87,7 +89,7 @@ impl Wash {
         if w == 0. {
             return;
         }
-        let pulse = (t * 12.).sin();
+        let pulse = (t * 12. + 0.41 * (t * 14.).sin()).sin();
         if deep {
             if self.mode == 4 {
                 seat(m, short, smooth(w / 0.94));
@@ -107,7 +109,7 @@ impl Wash {
         let twist = if deep {
             -0.85
         } else if face {
-            -0.09
+            -0.085 - 0.085 * self.sweep
         } else {
             -0.34
         };
@@ -125,8 +127,18 @@ impl Wash {
         ] {
             let rot = Mat4::from_rotation_y(twist * k * w) * Mat4::from_rotation_x(bow * k * w);
             let d = Vec3::new(
-                if deep { 0.051 } else { 0. },
-                if face { -0.043 } else { -0.059 },
+                if deep {
+                    0.051
+                } else if face {
+                    0.019 * self.paw
+                } else {
+                    0.
+                },
+                if face {
+                    -0.047 - 0.006 * self.lick
+                } else {
+                    -0.059
+                },
                 if deep { -0.043 } else { 0. },
             ) * w
                 * k;
@@ -148,13 +160,13 @@ impl Wash {
         let (target, yaw, pitch, roll) = match self.mode {
             0 | 1 => (
                 Vec3::new(
-                    -0.141,
-                    0.482 + 0.024 * self.sweep,
-                    0.432 + 0.018 * self.brush,
+                    -0.14 - 0.013 * self.brush,
+                    0.482 + 0.025 * self.sweep - 0.006 * self.brush,
+                    0.421 + 0.016 * self.brush,
                 ),
-                -0.46 - 0.31 * self.sweep,
-                1.19 - 0.26 * self.sweep,
-                0.17 + 0.19 * self.sweep,
+                -0.46 - 0.25 * self.sweep + 0.12 * self.brush,
+                1.11 - 0.19 * self.sweep,
+                0.13 + 0.26 * self.brush,
             ),
             2 => {
                 // Reach around the outside of the shoulder. The muzzle
@@ -162,7 +174,7 @@ impl Wash {
                 let shoulder = mat(m, 23).transform_point3(Vec3::new(-0.068, 0.34, 0.342));
                 let coat = if short { 0.046 } else { 0.061 };
                 let offset = Vec3::new(-coat, -0.039 + 0.014 * pulse, 0.062 + 0.014 * pulse);
-                (shoulder + offset, -2.13 + 0.15 * pulse, 0.82, 0.19)
+                (shoulder + offset, -1.91 + 0.13 * pulse, 0.94, 0.17)
             }
             3 => (
                 mat(m, 12).transform_point3(Vec3::new(-0.19, 0.379, 0.182))
@@ -201,7 +213,7 @@ impl Wash {
         let coupling = if deep {
             0.56
         } else if face {
-            0.68
+            0.57 + 0.054 * self.brush
         } else {
             0.55
         };

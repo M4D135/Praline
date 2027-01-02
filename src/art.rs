@@ -48,6 +48,7 @@ pub struct Actor {
     pub angle: f32,
     pub scale: f32,
     pub stride: f32,
+    pub intent: crate::limbs::gait::Intent,
     pub signals: crate::tail::Signals,
     tail: crate::tail::Tail,
     follow: Follow,
@@ -64,6 +65,7 @@ pub struct Actor {
     blend: crate::limbs::blend::Blend,
     transfer: Transfer,
     form: Form,
+    rig: Option<crate::limbs::rig::Rig>,
     m: [f32; 944],
     buf: Vec<u8>,
     short: bool,
@@ -93,6 +95,7 @@ impl Actor {
         {
             return Err("Squelette invalide".into());
         }
+        let rig = crate::limbs::rig::Rig::load(root, &p.id, &p.body)?;
         let mut m = [0.; 944];
         let shape = get(&format!("Studio/{}.form", p.id))?;
         if shape.len() < 16 {
@@ -148,12 +151,14 @@ impl Actor {
                 motion: Default::default(),
                 motion_rng: fastrand::Rng::new(),
                 stride: 0.,
+                intent: Default::default(),
                 signals: Default::default(),
                 tail: Default::default(),
                 warmth: 0.6,
                 target: [48., 44.],
                 blend: Default::default(),
                 transfer: Transfer::default(),
+                rig,
                 form: Form::for_cat(&p.id),
                 m,
                 buf: vec![0; 768 * 768 * 4],
@@ -177,7 +182,9 @@ impl Actor {
         dt: f32,
         aim: [f32; 2],
     ) -> RgbaImage {
+        let seated = matches!(clip, "arch" | "nuzzle") && crate::limbs::petting::seated(variant);
         let base = match clip {
+            _ if seated => "groom",
             "nuzzle" => "idle",
             "embrace" => "curl",
             "recoil" => "flick",
@@ -215,14 +222,24 @@ impl Actor {
         self.previous_phase = t;
         if self.last != clip || restart {
             self.motion = crate::limbs::Accent::sample(&mut self.motion_rng, self.warmth);
+            self.motion.touch = variant;
             self.blend.begin(&self.m, &self.last, clip);
-            self.transfer
-                .begin(&mut self.blend, &self.last, clip, dt, self.stride);
+            self.transfer.begin(
+                &mut self.blend,
+                &self.last,
+                clip,
+                dt,
+                self.stride,
+                self.intent,
+            );
             self.last = clip.into();
         }
         let travel = t;
         let t = self.transfer.phase(t);
-        let time = if clip == "groom" {
+        let time = if seated {
+            let u = (t.min(1. - t) / 0.31).clamp(0., 1.);
+            0.167 * u * u * (3. - 2. * u)
+        } else if clip == "groom" {
             // Use only the sit-down of the source take. The head and paws
             // are choreographed together by the live grooming controller.
             let q = (t.min(1. - t) / 0.19).clamp(0., 1.);
@@ -266,11 +283,22 @@ impl Actor {
         // Do not jump the wrist or the gaze if the pointer crosses the
         // entire desktop between two frames. Collision still uses the real target.
         let follow = (self.follow)(dt);
+        let before = self.target[0];
         for (v, w) in self.target.iter_mut().zip(aim) {
             let next = w.clamp(-90., 145.);
             *v += ((next - *v) * follow).clamp(-dt * 380., dt * 380.);
         }
         let aim = self.target;
+        if matches!(clip, "arch" | "nuzzle") && dt > 0. {
+            // Lean through a long stroke, then roll back towards the hand
+            // on reversal. Suppress the initial pointer acquisition.
+            let drag = if t < 0.09 {
+                0.
+            } else {
+                ((aim[0] - before) / (dt * 56.)).tanh()
+            };
+            self.motion.drag += (drag - self.motion.drag) * (1. - (-dt * 11.).exp());
+        }
         let f = self.blend.advance(&self.m, dt);
         crate::limbs::blend::sample(&mut self.m, &self.poses[at..], count, phase);
         self.blend.camera(&mut self.m, f);
@@ -331,6 +359,7 @@ impl Actor {
                 | "recoil"
                 | "turn"
         ) {
+            self.form.intent = self.intent;
             crate::limbs::gait::place_profile(
                 m,
                 self.short,
@@ -371,7 +400,15 @@ impl Actor {
             crate::limbs::support_neck(m);
         }
         self.transfer.apply(&self.blend, m, travel, f);
-        let pads = crate::limbs::gait::pads(self.short);
+        // Blend in reference space so offsets never accumulate.
+        let mut output = *m;
+        let m = &mut output;
+        let mut pads = crate::limbs::gait::pads(self.short);
+        let reference = pads[3].1;
+        if let Some(rig) = &self.rig {
+            rig.fit(m, &mut pads);
+        }
+        let tip = tip + pads[3].1 - reference;
         // Through take-off and landing the lowest pad fixes the ground plane.
         // Do not let a strand or a swinging tail act as a fifth leg.
         if matches!(clip, "launch" | "land") {
@@ -449,8 +486,9 @@ impl Actor {
         };
         self.paw = point(foot, tip);
         self.pads = pads.map(|(i, p)| point(i, p));
-        self.grip = point(15, Vec3::new(0., 0.491, 0.316));
-        self.muzzle = point(55, crate::limbs::muzzle(self.short));
+        let delta = |j| self.rig.as_ref().map_or(Vec3::ZERO, |r| r.marker(j));
+        self.grip = point(15, Vec3::new(0., 0.491, 0.316) + delta(15));
+        self.muzzle = point(55, crate::limbs::muzzle(self.short) + delta(47));
         let start = x0.max(-dx);
         let end = (x1 + 1).min(576 - dx);
         for y in y0.max(-dy)..=y1.min(431 - dy) {

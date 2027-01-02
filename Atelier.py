@@ -64,7 +64,42 @@ def breed(p, long, profile):
     Z += foot*(paw-1)*(z-np.where(z>.14,.34,-.065))
     return result
 
-def skeleton(obj, vert):
+def rest_centres(long, profile):
+    """Feline bind pose, in FERRO metres (Y up, Z forward)."""
+    bind = np.frombuffer(block(5), "<f4").reshape(-1,4,4).transpose(0,2,1)
+    p = np.linalg.inv(bind)[:, :3, 3].copy()
+    p[12:16] = [[0,.37,.056], [0,.374,.149], [0,.381,.229], [0,.401,.322]]
+    p[28] = [0,.43,.35]
+    p[29] = [.018,.503,.407] if long else [.002,.518,.458]
+    if not long:
+        p[30:48] += [-.016,.023,.066]
+    for s, rear, blade in [(1,2,16), (-1,7,22)]:
+        x = s*.071
+        p[rear:rear+3] = ([
+            [x,.352,-.084],[x,.183,-.025],[x,.102,-.165 if s>0 else -.142]
+        ] if long else [
+            [x,.35,-.05],[x,.217,.025],[x,.106,-.104 if s>0 else -.087]
+        ])
+        if not long:
+            p[rear+3:rear+5,2] += .046
+        p[blade] = [s*.054,.415,.265]
+        p[blade+1] = [s*.068,.34,.342]
+        p[blade+2] = [s*.066,.184 if long else .208,.305 if long else .346]
+        carpus = [(.059 if s>0 else -.065),.045,.319] if long else [
+            (.064 if s>0 else -.059),.057,.364]
+        toe = [.059 if s>0 else -.065,.015,.348 if s>0 else .366] if long else [
+            .064 if s>0 else -.059,.015,.385 if s>0 else .394]
+        # The extra joint in the short coat is a twist helper on the
+        # radius. Its two segments stay collinear in the solver.
+        p[blade+3] = carpus if long else .22*p[blade+2]+.78*np.array(carpus)
+        p[blade+4] = np.mean([carpus,toe],axis=0) if long else carpus
+        p[blade+5] = toe
+    q = breed(p, long, profile)
+    q[50:] = q[50]+(p[50:]-p[50])*profile[10]
+    return q
+
+
+def skeleton(obj, vert, centres=None):
     rig = bpy.data.armatures.new("Squelette")
     arm = bpy.data.objects.new("Praline · armature",rig)
     bpy.context.collection.objects.link(arm)
@@ -74,20 +109,27 @@ def skeleton(obj, vert):
     bpy.ops.object.mode_set(mode='EDIT')
     joints = scene["skins"][0]["joints"]
     nodes = scene["nodes"]
-    centres = coords(np.linalg.inv(np.frombuffer(block(5),"<f4").reshape(-1,4,4).transpose(0,2,1))[:,:3,3]).reshape(-1,3)
+    if centres is None:
+        centres = np.linalg.inv(np.frombuffer(block(5),"<f4").reshape(-1,4,4).transpose(0,2,1))[:,:3,3]
+    centres = coords(centres).reshape(-1,3)
     bones = []
     for index,node in enumerate(joints):
         bone = rig.edit_bones.new(nodes[node].get("name",str(node)))
         bones.append(bone)
         bone.head = centres[index]
         children = [joints.index(c) for c in nodes[node].get("children",[]) if c in joints]
-        tip = centres[children[0]] if children else centres[index]
+        tip = centres[{1:12,13:14,15:28}.get(index, children[0])] if children else centres[index]
         bone.tail = tip if np.linalg.norm(tip-centres[index]) > .001 else centres[index]+[0,-.015,0]
     for i,node in enumerate(joints):
         for c in nodes[node].get("children",[]):
-            if c in joints: bones[joints.index(c)].parent = bones[i]
+            if c in joints:
+                child = bones[joints.index(c)]
+                child.parent = bones[i]
+                child.use_connect = (child.head-bones[i].tail).length < 1.e-6
     names = [b.name for b in bones]
     bpy.ops.object.mode_set(mode='OBJECT')
+    for i, name in enumerate(names):
+        rig.bones[name]["ferro_index"] = i
     # Quantize only Blender's editable weights. FERRO reads the full precision source.
     groups = [obj.vertex_groups.new(name=n) for n in names]
     weights = np.rint(vert["w"]*128).astype(int)

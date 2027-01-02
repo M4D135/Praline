@@ -15,7 +15,7 @@ import time
 import bpy
 import meshoptimizer
 import numpy as np
-from Atelier import coords, expressions, skeleton, ramp
+from Atelier import coords, expressions, skeleton, ramp, rest_centres
 
 VERTEX = np.dtype([("a", "<f4", 8), ("j", "u1", 4), ("w", "<f4", 4)])
 CHANNEL = "FERRO_source"
@@ -129,7 +129,7 @@ def forequarters(q, long, legs):
     crest = np.exp(-((z-.267)/.087)**2-((y-.475)/.068)**2)
     throat = np.exp(-((z-.409)/.052)**2-((y-.377)/.062)**2)
     occiput = np.exp(-((z-.342)/.047)**2-((y-.539)/.053)**2)
-    Y += -.004*crest+.006*occiput+.007*throat
+    Y += -.016*crest+.002*occiput+.007*throat
     Z -= .004*crest+.021*throat
     X += x*(.072*crest-.075*throat)
     return np.column_stack((X, Y, Z))
@@ -242,7 +242,8 @@ def positions(mesh):
     return arr[:, [0, 2, 1]] * np.array([1, 1, -1], "f4")
 
 
-def studio(obj, source, v, offsets, cat, root, legs):
+def studio(obj, source, v, offsets, cat, root, profile):
+    legs = profile[8]
     p = positions(obj.data)
     long = cat["body"] == "Maine"
     skin = v[source].copy()
@@ -263,7 +264,8 @@ def studio(obj, source, v, offsets, cat, root, legs):
         head = np.maximum(2*ring-1, 0)
         weights = np.column_stack((1-head, head))
         mix_skin(skin, sel, np.array([28, 29]), weights, mix[:, None])
-    skeleton(obj, skin)
+    skeleton(obj, skin, rest_centres(long, profile))
+    obj.parent.name = "Praline · "+cat["id"]
     obj.modifiers[-1].use_deform_preserve_volume = True
     obj.shape_key_add(name="Base")
     for label, sculpted in expressions(p, long):
@@ -332,7 +334,31 @@ def finish(obj, name):
     bpy.context.view_layer.update()
 
 
+def export_rig(obj, cat, root):
+    bones = sorted(obj.parent.data.bones, key=lambda b: b["ferro_index"])
+    if [b["ferro_index"] for b in bones] != list(range(55)):
+        raise ValueError("Armature incomplète")
+    parents = [b.parent["ferro_index"] if b.parent else -1 for b in bones]
+    pivots = np.array([[x,z,-y] for x,y,z in (b.head_local for b in bones)])
+    if not np.isfinite(pivots).all() or any(
+            not 0 <= j < i or np.linalg.norm(pivots[i]-pivots[j]) < .001
+            for i,j in enumerate(parents) if i):
+        raise ValueError("Chaîne osseuse invalide")
+    dest = root/"Skeletons"/(cat["id"]+".rig")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(".tmp")
+    # The reference belongs to the clip library, never to a live breed.
+    # Editing Roux.blend must not move all the short-haired cats.
+    neutral = [1.,1.,0.]+[1.]*9
+    base = rest_centres(cat["body"] == "Maine", neutral).astype(float)
+    tmp.write_text(json.dumps(dict(id=cat["id"], body=cat["body"], parents=parents,
+                                   reference=base.round(6).tolist(),
+                                   pivots=pivots.round(6).tolist())))
+    tmp.replace(dest)
+
+
 def export(obj, cat, root, v, offsets, legs):
+    export_rig(obj, cat, root)
     mesh = obj.data
     if obj["Praline"] != cat["id"] or len(mesh.loops) != 3*len(mesh.polygons):
         raise ValueError("Surface triangulée incorrecte")
@@ -397,8 +423,8 @@ def main():
             p = anatomy(p, profiles[name], cat)
             faces = np.fromfile(root/(body+".indices"), "<u4")
             obj, source = surface(v, faces, p, profiles[name], cat)
+            studio(obj, source, v, offsets, cat, root, profiles[name])
             if path:
-                studio(obj, source, v, offsets, cat, root, profiles[name][8])
                 bpy.context.preferences.filepaths.save_version = 0
                 bpy.ops.wm.save_as_mainfile(filepath=str(path), copy=True, compress=True)
         print(name, *export(obj, cat, root, v, offsets, profiles[name][8]), round(time.monotonic()-started, 2), flush=True)

@@ -17,6 +17,7 @@ pub struct Settings {
     pub toy: usize,
     pub motion: bool,
     pub auto_check: bool,
+    pub awake: bool,
     pub panel: Option<[f32; 2]>,
     pub frames: [Option<[f32; 3]>; 6],
     pub floating: u8,
@@ -34,6 +35,7 @@ impl Default for Settings {
             toy: 0,
             motion: false,
             auto_check: true,
+            awake: false,
             panel: None,
             frames: [None; 6],
             floating: 0,
@@ -61,6 +63,7 @@ pub struct Life {
     pub dir: f32,
     pub phase: f32,
     pub variant: usize,
+    pub intent: crate::limbs::gait::Intent,
     pub sound: Option<&'static str>,
     pub aim: [f32; 2],
     pub tick: f32,
@@ -87,6 +90,7 @@ pub struct Life {
     mint_styles: Variety,
     groom_styles: Variety,
     mint_style: usize,
+    caresses: crate::limbs::petting::Memory,
     last_pet: f32,
     pleasure: f32,
     last_hug: f32,
@@ -174,7 +178,9 @@ impl Life {
             mint_styles: Default::default(),
             groom_styles: Default::default(),
             mint_style: 0,
+            caresses: Default::default(),
             last_pet: -10.,
+            intent: Default::default(),
             pleasure: 0.,
             last_hug: -60.,
             last_call: -60.,
@@ -403,6 +409,20 @@ impl Life {
             interest,
         );
         self.active = m;
+        self.intent = self.walk_intent(m.clip);
+        if m.clip == "turn" {
+            // A quick change of direction during play and a quiet turn
+            // before a stroll have different amounts of preparation.
+            if !matches!(
+                self.queue.front().map(|m| m.clip),
+                Some("sprint" | "run" | "focus" | "launch")
+            ) {
+                self.active.time = 0.63 + 0.14 * (1. - self.cat.energy);
+            }
+        }
+        if m.clip == "walk" {
+            self.active.time /= self.intent.speed();
+        }
         self.phase = 0.;
         self.start = [self.x, self.y];
         if matches!(m.clip, "jump" | "bound" | "launch" | "land") {
@@ -636,18 +656,20 @@ impl Life {
         } else {
             self.pleasure = 0.;
         }
-        let family = if act == Leave && calm {
-            0
-        } else if act == Cuddle {
-            if cue == "head" {
-                0
+        self.variant = if act == Cuddle || calm {
+            let comfort = if act == Leave {
+                0.05
             } else {
-                1
-            }
+                0.28 + 0.44 * self.cat.trust
+                    + 0.25 * self.cat.needs.memory.affinity(cue)
+                    + 0.17 * self.pleasure.min(1.)
+                    - 0.38 * self.cat.stimulation
+            };
+            self.caresses
+                .choose(preferred, cue != "head", comfort, rapid)
         } else {
-            2
+            self.styles[2].pick(preferred)
         };
-        self.variant = self.styles[family].pick(preferred);
         let v = self.variant;
         let reward = match act {
             Cuddle => {
@@ -664,7 +686,7 @@ impl Life {
                     let clip = if cue == "head" { "nuzzle" } else { "arch" };
                     self.wait(
                         clip,
-                        [1.34, 1.56, 1.16, 1.48, 1.74][v] + 0.24 * p - 0.18 * rapid
+                        crate::limbs::petting::duration(v) + 0.24 * p - 0.18 * rapid
                             + 0.38 * fastrand::f32()
                             - 0.15,
                     );
@@ -681,7 +703,7 @@ impl Life {
                 // Declining a quiet contact is not another bad experience.
                 self.wait(
                     if calm { "nuzzle" } else { "flick" },
-                    0.92 + 0.06 * v as f32,
+                    0.92 + 0.06 * (v % 5) as f32,
                 );
                 if wary >= 0.31 {
                     self.walk(self.x - self.dir * 64. * self.cfg.size, "walk");
@@ -831,7 +853,10 @@ impl Life {
         };
         let reach = if short { 48. } else { 44. };
         let room = (self.ground.end - self.ground.x) * 0.43;
-        let x = (self.x + direction * (204. * s).min(room)).clamp(
+        // Leave about two slow investigative strides before the first sniff.
+        // Keep the longer run-up to a meal.
+        let distance = if cue == "mint" { 138. } else { 204. };
+        let x = (self.x + direction * (distance * s).min(room)).clamp(
             self.ground.x + (35. * s).min(room),
             self.ground.end - (35. * s).min(room),
         );
@@ -1435,6 +1460,11 @@ impl Life {
                 self.wait("eager", 1.25);
             }
             Sleep => {
+                // Step clear of the edge before curling up if there is room.
+                let middle = (self.ground.x + self.ground.end) * 0.5;
+                if self.x - self.ground.x < 67. * s || self.ground.end - self.x < 67. * s {
+                    self.walk(self.x + (middle - self.x).clamp(-76. * s, 76. * s), "walk");
+                }
                 let flat = self.variant.is_multiple_of(2);
                 self.wait(if flat { "curl" } else { "settle" }, 1.5);
                 self.wait(
@@ -1450,6 +1480,16 @@ impl Life {
                 self.wait("groom", 4.65 + self.variant as f32 * 0.26);
             }
             Rub => {
+                if self.ground != self.floor {
+                    self.walk(
+                        if self.dir > 0. {
+                            self.ground.end
+                        } else {
+                            self.ground.x
+                        },
+                        "walk",
+                    );
+                }
                 self.wait("sniff", 0.45 + fastrand::f32() * 0.32);
                 self.wait("mark", 1.64 + fastrand::f32() * 0.72)
             }
@@ -1464,15 +1504,15 @@ impl Life {
                     -1.
                 };
                 let x = self.x + side * (115. + fastrand::f32() * 300.) * s;
-                self.walk(
-                    x,
-                    if b.traits[4] + fastrand::f32() > 1.27 {
-                        "run"
-                    } else {
-                        "walk"
-                    },
-                );
-                self.wait("idle", 0.65);
+                let investigate = self.variant < 2 && self.cat.energy > 0.34;
+                let rush =
+                    self.cat.energy > 0.45 && !investigate && b.traits[4] + fastrand::f32() > 1.27;
+                self.walk(x, if rush { "run" } else { "walk" });
+                if investigate {
+                    self.wait("sniff", 1.17)
+                } else {
+                    self.wait("idle", 0.65);
+                }
             }
             _ => self.wait(
                 if self.variant.is_multiple_of(2) {
@@ -1804,8 +1844,51 @@ impl Life {
             self.tick < self.call_until,
         )
     }
+    fn walk_intent(&self, clip: &str) -> crate::limbs::gait::Intent {
+        use crate::limbs::gait::Intent as I;
+        let next = self.queue.front().map(|m| m.clip);
+        if clip == "stalk" {
+            return I::Approach;
+        }
+        if clip != "walk" {
+            return I::Roam;
+        }
+        let decision = self.cat.needs.memory.decision;
+        if matches!(self.food, Some(("mint", ..))) {
+            return I::Inspect;
+        }
+        if self.food.is_some() || matches!(next, Some("eat" | "drink" | "eager")) {
+            return I::Hurry;
+        }
+        if self.cat.affect.wary() > 0.44 || decision == Some(Leave) {
+            return I::Withdraw;
+        }
+        if self.tick < self.call_until || matches!(next, Some("invite" | "mark")) {
+            return I::Greet;
+        }
+        if matches!(next, Some("focus" | "catch" | "swat")) {
+            return I::Approach;
+        }
+        if next == Some("sniff") {
+            return I::Inspect;
+        }
+        match decision {
+            Some(Walk) if self.cat.energy < 0.34 => I::Drowsy,
+            Some(Walk)
+                if self.cat.needs.drives.play > 0.78 && self.tick - self.last_notice < 3. =>
+            {
+                I::Approach
+            }
+            Some(Explore | Look) => I::Inspect,
+            Some(Cuddle | Ask | Rub) => I::Greet,
+            Some(Play) => I::Approach,
+            Some(Sleep) => I::Drowsy,
+            Some(Eat | Drink) => I::Hurry,
+            _ => I::Roam,
+        }
+    }
     pub fn stride(&self) -> (f32, f32) {
-        crate::limbs::gait::stride(
+        self.intent.stride(
             (self.active.x - self.start[0]).abs() / self.cfg.size,
             self.active.clip,
         )
@@ -1898,20 +1981,28 @@ mod tests {
     }
     #[test]
     fn all_meals() {
-        for k in ["food", "water", "mint"] {
-            let mut c = pet();
-            c.offer(k, true);
-            assert!(c.food.is_some());
-            for _ in 0..900 {
-                c.update(1. / 60.);
-                if c.food.is_none() {
-                    break;
+        for seed in 0..64 {
+            fastrand::seed(seed);
+            for k in ["food", "water", "mint"] {
+                let mut c = pet();
+                c.offer(k, true);
+                assert!(c.food.is_some());
+                for _ in 0..900 {
+                    c.update(1. / 60.);
+                    if c.food.is_none() {
+                        break;
+                    }
                 }
-            }
-            assert_eq!(c.cat.needs.memory.last.as_deref(), Some(k));
-            assert_eq!(c.cat.needs.memory.count, 1);
-            if k == "mint" {
-                assert!(c.cat.needs.cooldown > 0.)
+                assert!(
+                    c.food.is_none(),
+                    "{k}, seed {seed}, still at {}",
+                    c.active.clip
+                );
+                assert_eq!(c.cat.needs.memory.last.as_deref(), Some(k));
+                assert_eq!(c.cat.needs.memory.count, 1);
+                if k == "mint" {
+                    assert!(c.cat.needs.cooldown > 0.)
+                }
             }
         }
     }
@@ -2151,6 +2242,30 @@ mod tests {
         assert_eq!(l.cat.needs.memory.count, 1);
         assert!(l.cat.trust > 0.);
         assert!(l.cat.needs.drives.company < 0.31);
+    }
+    #[test]
+    fn intent_is_fixed_between_departure_and_arrival() {
+        use crate::limbs::gait::Intent::*;
+        for (decision, expected) in [
+            (Some(Explore), Inspect),
+            (Some(Play), Approach),
+            (Some(Cuddle), Greet),
+            (Some(Leave), Withdraw),
+            (Some(Eat), Hurry),
+            (Some(Sleep), Drowsy),
+            (None, Roam),
+        ] {
+            let mut l = pet();
+            l.cat.needs.memory.decision = decision;
+            l.walk(l.x + 186. * l.cfg.size, "walk");
+            l.next();
+            assert_eq!(l.intent, expected);
+            let plan = l.stride();
+            l.cat.needs.memory.decision = Some(Play);
+            l.cat.energy = 0.14;
+            l.update(1. / 60.);
+            assert_eq!((l.intent, l.stride()), (expected, plan));
+        }
     }
     #[test]
     fn gentle_head_strokes_do_not_trigger_paws_or_repeat() {

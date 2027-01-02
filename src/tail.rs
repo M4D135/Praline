@@ -41,7 +41,17 @@ impl Signals {
     }
     pub fn live(life: &Life) -> Self {
         let (recent, called) = life.social_context();
-        Self::from_cat(&life.cat, recent, called)
+        let mut signals = Self::from_cat(&life.cat, recent, called);
+        use crate::limbs::gait::Intent;
+        if life.active.clip == "walk" {
+            match life.intent {
+                Intent::Greet => signals.greet = signals.greet.max(0.94 * (1. - signals.wary)),
+                Intent::Withdraw => signals.wary = signals.wary.max(0.71),
+                Intent::Approach | Intent::Inspect => signals.watch = signals.watch.max(0.84),
+                _ => {}
+            }
+        }
+        signals
     }
 }
 

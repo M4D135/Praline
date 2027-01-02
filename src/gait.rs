@@ -5,6 +5,61 @@ pub mod locomotion;
 use super::{mat, put, smooth, Accent, Mat4, Vec3};
 use std::f32::consts::{PI, TAU};
 
+// Freeze the decision at departure. Reclassifying each frame would
+// change the number of cycles while a foot is bearing weight.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Intent {
+    #[default]
+    Roam,
+    Inspect,
+    Approach,
+    Greet,
+    Hurry,
+    Withdraw,
+    Drowsy,
+}
+impl Intent {
+    // Speed ratio, stride in points, fraction in stance, rear-to-front
+    // delay, clearance ratio, sternum height, poll height, nose pitch.
+    // Animation controls, not clinical or breed-specific measurements.
+    fn parameters(self) -> [f32; 8] {
+        match self {
+            Self::Roam => [1., 63., 0.635, 0.195, 0.85, 0., 0., 0.],
+            Self::Inspect => [0.73, 49., 0.693, 0.226, 0.71, -0.017, -0.053, 0.23],
+            Self::Approach => [0.81, 52., 0.707, 0.247, 0.59, -0.033, -0.062, 0.06],
+            Self::Greet => [1.09, 58., 0.609, 0.18, 1.08, 0.009, 0.057, -0.15],
+            Self::Hurry => [1.21, 64., 0.572, 0.206, 0.93, -0.009, -0.012, 0.045],
+            Self::Withdraw => [1.08, 54., 0.618, 0.238, 0.74, -0.029, -0.023, 0.],
+            Self::Drowsy => [0.63, 46., 0.726, 0.215, 0.61, -0.018, -0.032, 0.112],
+        }
+    }
+    pub fn speed(self) -> f32 {
+        self.parameters()[0]
+    }
+    pub fn stride(self, distance: f32, clip: &str) -> (f32, f32) {
+        if clip != "walk" || self == Self::Roam {
+            return stride(distance, clip);
+        }
+        let wanted = self.parameters()[1];
+        let cycles = (distance / wanted)
+            .round()
+            .max((distance / 64.).ceil())
+            .max(1.);
+        (cycles, distance / cycles)
+    }
+    fn foot(self, t: f32, i: usize, low: bool) -> (f32, f32, f32) {
+        let p = self.parameters();
+        let delay = if low { 0.255 } else { p[3] };
+        let u = contact_phase(t + if i < 2 { delay - 0.195 } else { 0. }, i, false);
+        let duty = if low {
+            fore_duty(false, true)
+        } else {
+            p[2] - if i < 2 { 0.025 } else { 0. }
+        };
+        recovery(u, duty)
+    }
+}
+
 pub fn stride(distance: f32, clip: &str) -> (f32, f32) {
     let (wanted, longest) = match clip {
         "stalk" => (57., 61.),
@@ -88,13 +143,13 @@ pub fn posture(m: &mut [f32], clip: &str, t: f32) {
     for (j, w) in [(55, 1.), (56, 0.67)] {
         let d = Vec3::new(0., -0.065, if m[914] < 0. { 0.016 } else { 0.044 });
         let lead = if clip == "turn" {
-            -0.42 * (PI * t).sin().powi(2)
+            -0.56 * smooth(t / 0.34) * smooth((1. - t) / 0.67)
         } else {
             0.
         };
         let delta = Mat4::from_translation(neck + d * w * amount)
             * Mat4::from_rotation_y(lead * w)
-            * Mat4::from_rotation_x(0.023 * w * amount)
+            * Mat4::from_rotation_x((0.023 - 0.19 * lead) * w * amount)
             * Mat4::from_translation(-neck);
         put(m, j, delta * mat(m, j));
     }
@@ -161,9 +216,9 @@ fn map(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> Mat4 {
     Mat4::from_rotation_translation(q, c - q * a)
 }
 
-fn joint(root: Vec3, distal: Vec3, a: f32, b: f32, bend: f32) -> (Vec3, Vec3) {
+pub(super) fn joint(root: Vec3, distal: Vec3, a: f32, b: f32, bend: f32) -> (Vec3, Vec3) {
     let d = distal - root;
-    let axis = d.normalize();
+    let axis = d.try_normalize().unwrap_or(-Vec3::Y);
     // Ease into full extension. Hard-clamping reach makes the hinge
     // snap straight on the last frames before landing.
     let span = if bend < 0. {
@@ -178,7 +233,7 @@ fn joint(root: Vec3, distal: Vec3, a: f32, b: f32, bend: f32) -> (Vec3, Vec3) {
     };
     let start = distal - axis * span;
     let along = (a * a + span * span - b * b) / (2. * span);
-    let side = Vec3::X.cross(axis).normalize();
+    let side = Vec3::X.cross(axis).try_normalize().unwrap_or(-Vec3::Z);
     (
         start,
         start + axis * along + side * (bend * (a * a - along * along).max(0.).sqrt()),
@@ -257,13 +312,11 @@ fn hind(m: &mut [f32], short: bool, j: usize, pad: Vec3, paw: Vec3, roll: f32, l
     }
 }
 
+#[cfg(test)]
 fn foot(t: f32, i: usize, low: bool) -> (f32, f32, f32) {
-    let u = contact_phase(t, i, false);
-    let duty = if low || i >= 2 {
-        fore_duty(false, low)
-    } else {
-        0.61
-    };
+    Intent::Roam.foot(t, i, low)
+}
+fn recovery(u: f32, duty: f32) -> (f32, f32, f32) {
     let swing = ((u - duty) / (1. - duty)).max(0.);
     let lift = (PI * swing).sin().powi(2);
     let transfer = swing * swing * swing * (10. + swing * (6. * swing - 15.));
@@ -319,7 +372,7 @@ pub fn place_profile(
         let (step, lift, swing) = if fast {
             gallop(t, i)
         } else if moving {
-            foot(t, i, low)
+            form.intent.foot(t, i, low)
         } else {
             (0., 0., 0.)
         };
@@ -337,6 +390,11 @@ pub fn place_profile(
             8.4
         };
         let mut x = step * span;
+        let rise = if clip == "walk" {
+            rise * form.intent.parameters()[4]
+        } else {
+            rise
+        };
         let h = rise * lift * (span / 42.).clamp(0.43, 1.);
         if i < 2 {
             if moving {
@@ -378,7 +436,7 @@ pub fn place_profile(
         }
         let j = if near { 23 } else { 17 };
         let pet = if matches!(clip, "arch" | "nuzzle") {
-            accent.weight(t)
+            super::petting::load(accent.touch, t, accent)
         } else {
             0.
         };
@@ -388,8 +446,17 @@ pub fn place_profile(
             0.
         };
         let light = (-sign * pet).max(0.);
-        let mut paw = Vec3::new(sign * (0.065 + 0.016 * pivot), 0., 0.328 + 0.021 * pivot);
-        let mut y = h + 4.4 * pivot + light * light * 3.1;
+        let knead = matches!(accent.touch, 5 | 11 | 15);
+        let reach = if knead { 3.8 } else { 1.4 };
+        let mut paw = Vec3::new(sign * (0.065 + 0.027 * pivot), 0., 0.328 + 0.021 * pivot);
+        if turning {
+            // Step around the planted inside paw, then bring it underneath.
+            let turn = (PI * t).sin().powi(2);
+            let reach = if near { 0.032 } else { -0.036 };
+            paw.z += reach * turn;
+            paw.x -= 0.029 * turn;
+        }
+        let mut y = h + 5.7 * pivot + light * light * if knead { 4.7 } else { 3.1 };
         let fore = moving.then(|| locomotion::Foreleg::new(t, i, fast, low, span, swing, form));
         if let Some(leg) = &fore {
             paw.x += leg.outward;
@@ -406,13 +473,14 @@ pub fn place_profile(
                     -0.75
                 };
             let dx = 12. + m[921] * 0.5;
-            paw.z = ((at + dx + x + 1.4 * light) / 112. - sn * paw.x) / cs;
+            paw.z = ((at + dx + x + reach * light) / 112. - sn * paw.x) / cs;
         }
         paw.y = (floor + (y + if near { 0.99 } else { 1.77 }) / 112. - up.dot(paw)) / ct;
         // A compliant wrist folds just after lift, opens before touchdown.
         // Lock the sole through stance, even when the shoulder overtakes it.
         let curl = fore.as_ref().map_or(0., |leg| leg.curl);
-        let rot = Mat4::from_rotation_x(curl);
+        let rot = Mat4::from_rotation_y(-0.49 * pivot)
+            * Mat4::from_rotation_x(curl + 0.69 * pivot + 0.31 * light);
         let wrist = carpus(short, pad.x);
         let elbow = Vec3::new(
             sign * 0.066,
@@ -426,12 +494,17 @@ pub fn place_profile(
         let center = mat(m, if moving { 15 } else { j }).transform_point3(root);
         // The scapula leads the paw. Avoid a sudden reversal of the
         // shoulder when the wrist comes past the sternum.
+        let sitting = if matches!(clip, "arch" | "nuzzle") && super::petting::seated(accent.touch) {
+            smooth(t.min(1. - t) / 0.31)
+        } else {
+            0.
+        };
         let z = if moving || supporting || spring {
             center.z
         } else if turning {
-            0.334
+            0.334 + sign * 0.026 * (TAU * t).sin()
         } else {
-            0.337 + 0.5 * m[921] / 112.
+            0.337 + 0.5 * m[921] / 112. - 0.047 * sitting
         };
         let line = 0.373 + form.height()
             - if clip == "focus" {
@@ -455,7 +528,12 @@ pub fn place_profile(
             } else if moving {
                 center.y + weight + if fast { 0.012 - 0.008 * lift } else { 0.005 }
             } else {
-                (floor + line) * 0.82 + center.y * 0.18 - 0.009 * pet.abs()
+                if matches!(clip, "arch" | "nuzzle") {
+                    let chest = mat(m, 15).transform_point3(root);
+                    (floor + line) * 0.43 + 0.57 * chest.y + 0.012 * sign * pet
+                } else {
+                    (floor + line) * 0.82 + center.y * 0.18
+                }
             },
             z,
         );

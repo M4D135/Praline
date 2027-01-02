@@ -2,6 +2,10 @@
 pub mod blend;
 #[path = "gait.rs"]
 pub mod gait;
+#[path = "petting.rs"]
+pub mod petting;
+#[path = "rig.rs"]
+pub mod rig;
 #[path = "spine.rs"]
 mod spine;
 #[path = "wash.rs"]
@@ -207,14 +211,41 @@ pub fn solve(
                 },
             )
         };
-        let wrist = if strike || wash.is_some() {
-            gait::carpus(short, wrist.x)
+        let (root, elbow, wrist) = if strike || wash.is_some() {
+            let sign = if near { -1. } else { 1. };
+            let pad = gait::pads(short)[if near { 3 } else { 2 }].1;
+            (
+                Vec3::new(sign * 0.068, 0.34, 0.342),
+                Vec3::new(
+                    sign * 0.066,
+                    if short { 0.208 } else { 0.184 },
+                    if short { 0.346 } else { 0.305 },
+                ),
+                gait::carpus(short, pad.x),
+            )
         } else {
-            wrist
+            (root, elbow, wrist)
         };
-        let e0 = mat(idle, side + 1).transform_point3(elbow);
-        let w0 = mat(idle, side + 2).transform_point3(wrist);
-        let p0 = mat(idle, side + if short { 3 } else { 4 }).transform_point3(tip);
+        let e0 = mat(
+            idle,
+            if strike || wash.is_some() {
+                side
+            } else {
+                side + 1
+            },
+        )
+        .transform_point3(elbow);
+        let w0 = if strike || wash.is_some() {
+            e0 + mat(idle, side + 1).transform_vector3(wrist - elbow)
+        } else {
+            mat(idle, side + 2).transform_point3(wrist)
+        };
+        let palm_bone = mat(idle, side + if short { 3 } else { 4 });
+        let p0 = if strike || wash.is_some() {
+            w0 + palm_bone.transform_vector3(tip - wrist)
+        } else {
+            palm_bone.transform_point3(tip)
+        };
         let shoulder0 = mat(idle, side).transform_point3(root);
         let mut shoulder = mat(m, side).transform_point3(root);
         if clip == "groom" {
@@ -359,17 +390,28 @@ pub fn solve(
         let pivot = |p: Vec3, q: Vec3, rot: Mat4| {
             Mat4::from_translation(p) * rot * Mat4::from_translation(-q)
         };
+        if strike || wash.is_some() {
+            // All links rotate around the same anatomical landmarks as
+            // the walking solver. The two radius groups share one matrix.
+            let align = |bone: Mat4, rot: Mat4, bind: Vec3, goal: Vec3| {
+                let pose = rot * bone;
+                Mat4::from_translation(goal - pose.transform_point3(bind)) * pose
+            };
+            put(m, side, align(mat(idle, side), ra, root, shoulder));
+            let radius = align(mat(idle, side + 1), rb, elbow, e);
+            put(m, side + 1, radius);
+            if short {
+                put(m, side + 2, radius);
+            }
+            let hand = align(palm_bone, rc, wrist, w);
+            for j in side + if short { 3 } else { 2 }..=side + 4 {
+                put(m, j, hand);
+            }
+            continue;
+        }
         put(m, side, pivot(shoulder, shoulder0, ra) * mat(idle, side));
         put(m, side + 1, pivot(e, e0, rb) * mat(idle, side + 1));
-        let first = if (strike || wash.is_some()) && short {
-            // The short-haired mesh splits the radius between two skin groups.
-            // Carry both to the same carpus before turning the toes.
-            put(m, side + 2, pivot(e, e0, rb) * mat(idle, side + 2));
-            side + 3
-        } else {
-            side + 2
-        };
-        for j in first..=side + 4 {
+        for j in side + 2..=side + 4 {
             put(m, j, pivot(w, w0, rc) * mat(idle, j))
         }
     }
@@ -401,6 +443,8 @@ pub fn grip_sill(m: &mut [f32], t: f32) {
 // prolonged stroke. Its timing, tilt and amplitude vary independently.
 #[derive(Clone, Copy, Default)]
 pub struct Accent {
+    pub touch: usize,
+    pub drag: f32,
     early: f32,
     lean: f32,
     tilt: f32,
@@ -413,6 +457,8 @@ pub struct Accent {
 impl Accent {
     pub fn sample(r: &mut fastrand::Rng, warmth: f32) -> Self {
         Self {
+            touch: 0,
+            drag: 0.,
             early: 0.22 + 0.16 * r.f32(),
             lean: 0.56 + 0.35 * warmth + 0.31 * r.f32(),
             tilt: 0.58 + 0.65 * r.f32(),
@@ -441,6 +487,7 @@ impl Accent {
 // are rotations about the current neck, never a camera tilt or face warp.
 pub fn expression(m: &mut [f32], clip: &str, t: f32, v: usize, aim: [f32; 2], accent: Accent) {
     gait::posture(m, clip, t);
+    let touch = v % petting::COUNT;
     let v = v % 5;
     let curve = |start: f32, peak: f32, hold: f32, end: f32| {
         smooth((t - start) / (peak - start)) * smooth((end - t) / (end - hold))
@@ -491,91 +538,9 @@ pub fn expression(m: &mut [f32], clip: &str, t: f32, v: usize, aim: [f32; 2], ac
             (0.018 * rest, 0., -0.041 * rest)
         }
         "nuzzle" | "arch" => {
-            let back = clip == "arch";
-            let echo = curve(0.46, 0.68 + 0.09 * accent.side, 0.8, 1.) * accent.echo;
-            let press = accent.lean * if back { 0.64 } else { 1. };
-            let height = if back {
-                0.
-            } else {
-                ((aim[1] - 57.) / 23.).clamp(-1., 1.)
-            };
-            let slide = if back {
-                ((aim[0] + 12.) / 23.).clamp(-1., 1.)
-            } else {
-                ((aim[0] - 31.) / 20.).clamp(-1., 1.)
-            };
-            // A stroke towards the tail raises the back. A hand on the
-            // cheek draws the chest forward over the supporting forelimb.
-            let lean = Vec3::new(
-                0.018 * accent.weight(t),
-                if back {
-                    0.016 * late * (1. - slide)
-                } else {
-                    -0.013 * push * height
-                },
-                (0.017 * push + 0.012 * echo) * accent.lean,
-            );
-            for (bone, k) in [
-                (12, 0.22),
-                (13, 0.5),
-                (14, 0.83),
-                (15, 1.),
-                (16, 0.95),
-                (17, 0.75),
-                (22, 0.95),
-                (23, 0.75),
-                (56, 1.),
-                (55, 1.),
-            ] {
-                put(m, bone, Mat4::from_translation(lean * k) * mat(m, bone));
-            }
-            let (pitch, yaw, roll, forward) = match v {
-                // Press the cheek, raise the chin, bow under a palm,
-                // look back along the stroke, or settle into a slow blink.
-                0 => (-0.09 * late, -0.43 * push, 0.23 * late, 0.035 * push),
-                1 => (
-                    -0.39 * push + 0.07 * late,
-                    -0.17 * late,
-                    -0.13 * push,
-                    0.022 * late,
-                ),
-                2 => (
-                    0.31 * push - 0.14 * late,
-                    -0.28 * late,
-                    0.14 * push,
-                    0.026 * push,
-                ),
-                3 => (
-                    -0.16 * push,
-                    -0.56 * late,
-                    -0.20 * late,
-                    0.012 * push - 0.018 * late,
-                ),
-                _ => (
-                    0.15 * push,
-                    -0.19 * push + 0.10 * wave * late,
-                    -0.06 * late,
-                    0.018 * late,
-                ),
-            };
-            let close = curve(
-                0.045,
-                accent.early * 0.8,
-                if v == 4 { 0.73 } else { accent.blink },
-                0.82,
-            );
-            m[918] = (close * (0.93 - 0.11 * wave.abs())).max(echo * 0.95);
-            m[916] = 0.22 * curve(0.18, 0.27, 0.3, 0.52) + 0.13 * echo;
-            shift = Vec3::new(
-                -0.013 * push + 0.016 * accent.side * echo,
-                0.015 * late - 0.014 * height * push + 0.014 * echo,
-                forward * accent.lean + 0.017 * slide * push + 0.019 * echo,
-            );
-            (
-                press * pitch + 0.18 * height * push - 0.17 * echo,
-                press * yaw + 0.15 * slide * late + 0.18 * accent.side * echo,
-                roll * accent.tilt + 0.105 * accent.side * late - 0.14 * slide * echo,
-            )
+            let (d, angles) = petting::react(m, t, touch, clip == "arch", aim, accent);
+            shift = d;
+            angles
         }
         "embrace" => {
             let bliss = curve(0.16, 0.41, 0.72, 0.9);
