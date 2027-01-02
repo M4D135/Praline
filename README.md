@@ -6,7 +6,7 @@ Praline est un chat de bureau autonome pour Mac Apple Silicon. Le bouton en form
 
 **[Télécharger Praline pour Mac ou Windows](https://cat.estrasse.fr/)** · [English](https://cat.estrasse.fr/?lang=en) · [SHA-256](https://cat.estrasse.fr/telechargements/SHA256SUMS)
 
-Pour une première installation, télécharger le client et les données 3D communes. Les deux clients suivent la langue de l’interface système au démarrage. Toute variante du français sélectionne le français, les autres langues sélectionnent l’anglais. Changer de langue conserve les préférences et la mémoire du chat.
+Choisir une seule archive pour Mac ou Windows. Elle contient Praline, FERRO et les 90 profils de chats. Les deux clients suivent la langue de l’interface système au démarrage. Toute variante du français sélectionne le français, les autres langues sélectionnent l’anglais. Changer de langue conserve les préférences et la mémoire du chat.
 
 ## Prise en main
 
@@ -73,9 +73,9 @@ L’observateur consulte le rôle, la géométrie et les relations entre éléme
 
 **Réglages → Mouvements à proximité** est désactivé par défaut sur Mac. Son activation demande l’autorisation d’enregistrer l’écran. Praline utilise ScreenCaptureKit pour comparer localement des différences de luminosité près du chat, toutes les 160 ms au plus. La zone de 384 × 224 points est réduite à 192 × 112 pixels. Le filtre exclut les fenêtres de Praline et le pointeur. Le texte n’est pas reconnu, les images ne sont ni enregistrées sur disque ni transmises. L’analyse se suspend en pause, pendant le portage, quand un jouet est actif et sur l’écran de connexion. Un clignotement local peut attirer le chat, alors qu’un défilement général est ignoré.
 
-## Installation des fichiers séparés
+## Installation
 
-L’application, la bibliothèque FERRO et les données se distribuent séparément. `Praline-Donnees-3D.zip` contient le dossier `data` commun aux deux plateformes. Il faut conserver cette arborescence.
+Décompresser l’archive de son système. Sur Mac, glisser Praline.app dans Applications et déplacer le dossier Ferro entier dans `~/Library/Application Support/Praline/`. Créer le dossier Praline si nécessaire. Sur Windows, conserver le dossier Ferro à côté de Praline.exe. La bibliothèque est chargée dynamiquement.
 
 ```text
 macOS
@@ -93,11 +93,11 @@ Ferro/data/…
 
 Le client Windows utilise Direct3D 11, les polices Segoe UI et les API système de Windows. Il partage la simulation, le catalogue, les soins, les jouets, les animations, les préférences et les graphiques. Sous Windows, seuls le sol et les rebords des fenêtres sont pris en charge. Le panneau possède son propre fond. La version 1.5.2 a été compilée pour Windows x64 depuis macOS. Les deux shaders HLSL ont passé la validation avec glslang. L’exécution sur PC et le rendu Direct3D restent à vérifier.
 
-Le paquet public Mac est signé ad hoc et non notarié. macOS peut en bloquer le lancement. La mise à jour automatique exige une identité Apple vérifiable et ne s’applique donc pas à ce paquet. Pour changer de version publique, quitter Praline et remplacer ensemble le programme et la bibliothèque FERRO. Conserver les données 3D compatibles et les sauvegardes.
+Le paquet public Mac est signé ad hoc et non notarié. macOS peut en bloquer le lancement. La mise à jour automatique exige une identité Apple vérifiable et ne s’applique donc pas à ce paquet. Pour changer de version publique, quitter Praline et remplacer le programme et le sous-dossier Ferro. Conserver le dossier Praline et les sauvegardes.
 
 ## Compilation et vérification
 
-Après préparation des sources de FERRO par `build.sh` et installation de la chaîne Windows, `deploy/public.sh` fabrique les deux clients depuis les produits Cargo, dans un répertoire isolé sous `.build/public`. Les fichiers de développement signés restent locaux. Pour publier, vérifier les deux archives ainsi que les données 3D séparées, fournir leurs empreintes dans `telechargements/SHA256SUMS` et servir le contenu de `deploy/web` à la racine.
+Après préparation des sources de FERRO par `build.sh` et installation de la chaîne Windows, lancer `tools/data.sh` pour préparer les modèles ou définir `PRALINE_ASSETS` avec le chemin de l’export ZIP interne. `deploy/public.sh` construit les clients depuis les produits Cargo et appelle `deploy/archives.sh`. Le dossier `telechargements` produit sous `.build/public` contient uniquement les deux archives complètes et leurs empreintes SHA-256. Servir ce dossier avec `deploy/web` à la racine. L’export intermédiaire et les fichiers de développement signés restent privés.
 
 Utiliser Rust, Cargo, les outils de développement d’Apple et une copie de FERRO à `~/Projects/ferro` ou dans le chemin défini par `FERRO`. Le script extrait dans `.build` les modules de la révision `ccae9c61ddc89282ed6a51975be68ee4af51bba0`. La compilation et le formatage de Praline n’écrivent pas dans le dépôt FERRO.
 
@@ -122,7 +122,7 @@ Pour Windows, installer la cible Rust `x86_64-pc-windows-gnu` et indiquer la rac
 
 ### Rendus de contrôle
 
-À partir du dossier du projet après compilation, décompresser l’archive de données dans `.build` ou utiliser un lien vers les données installées. Lancer ensuite les commandes suivantes.
+À partir du dossier du projet après compilation, copier le dossier `Ferro/data` du ZIP dans `.build/data` ou utiliser un lien vers les données installées. Lancer ensuite les commandes suivantes.
 
 ```sh
 .build/target/release/praline --studio --bench work/ax-fix/controle
@@ -185,7 +185,7 @@ Les repères de mouvement viennent de la [cinéradiographie des épaules du chat
 
 Pendant une frappe à quatre pattes, le chat prend appui sur la patte opposée. Lors de la toilette, la hanche du côté opposé à la patte levée porte le poids du chat. La rotation du genou est calculée par rapport à la cuisse pour éviter que le jarret se retourne. Les gestes de chasse reprennent l’arrêt d’écoute du serval, l’approche basse du léopard et, dans une variante sur cible basse, un effleurement suivi d’un mouvement de patte vers soi inspiré du chat pêcheur.
 
-Le paquet de données est indépendant de la compilation courante. Sur Mac, `tools/data.sh` permet de le régénérer hors ligne après récupération des modèles avec `prepare.sh`. Cette chaîne de fabrication utilise Blender via Python et extrait les poses des anciennes sources Swift. Le script `render.sh` reste disponible pour produire les portraits et les accessoires. Les anciens clients Swift et C# et le dossier `Frames` restent dans le dépôt pour référence. Ils ne sont ni compilés ni embarqués dans les clients Rust.
+La préparation des modèles est indépendante de la compilation. Sur Mac, `tools/data.sh` permet de les régénérer hors ligne après récupération des modèles avec `prepare.sh`. Cette chaîne de fabrication utilise Blender via Python et extrait les poses des anciennes sources Swift. Le script `render.sh` reste disponible pour produire les portraits et les accessoires. Les anciens clients Swift et C# et le dossier `Frames` restent dans le dépôt pour référence. Ils ne sont ni compilés ni embarqués dans les clients Rust.
 
 ### Modifier un maillage dans Blender
 
@@ -203,7 +203,7 @@ atelier --from-blend Roux
 
 Le fichier Blender contient une armature de 55 os, une matière avec la texture intégrée et neuf clés de forme en plus de la base. Pour retoucher le modèle, modifier la forme **Base** en gardant la topologie, l’attribut de coin `FERRO_source` et les axes de l’objet. La réimportation transfère la surface et les centres articulaires de repos. Conserver la hiérarchie et la propriété `ferro_index` de chaque os. Le répertoire `Skeletons` est facultatif pour les anciens paquets. Une fois présent, il doit contenir l’armature de chaque profil installé. Les poids, les UV et les variantes de corpulence proviennent des données de référence. Les expressions, les moustaches, les mèches et les mouvements de la queue restent pilotés par FERRO. L’aperçu de matière dans Blender est donc approximatif.
 
-Chaque fichier PRM1 contient l’identité du profil et de la famille, les sommets pondérés, les indices et les trois formes. Le moteur vérifie l’identité, les tailles et les indices avant l’envoi au GPU. En l’absence du fichier, les anciens packs restent utilisables grâce aux bases et aux sculptures de `Studio`. Un fichier présent mais invalide est refusé. Les maillages restent dans le paquet de données séparé, les sources Blender dans le dossier de travail local.
+Chaque fichier PRM1 contient l’identité du profil et de la famille, les sommets pondérés, les indices et les trois formes. Le moteur vérifie l’identité, les tailles et les indices avant l’envoi au GPU. En l’absence du fichier, les anciens packs restent utilisables grâce aux bases et aux sculptures de `Studio`. Un fichier présent mais invalide est refusé. Chaque archive embarque les maillages dans `Ferro/data/Meshes`. Les sources Blender restent dans le dossier de travail local.
 
 Le catalogue s’appuie sur les nomenclatures [FIFé](https://fifeweb.org/cats/breeds/), [TICA](https://tica.org/browse-all-breeds/) et [CFA](https://cfa.org/breeds/). Il comprend des variantes qui ne constituent pas des races distinctes. Les morphologies sont approximatives, en particulier les profils nus, les museaux plats, les oreilles repliées et les queues très courtes. Le profil polydactyle ne simule pas de doigts supplémentaires. Un tempérament pilote le rythme, l’intérêt pour le jeu et la sensibilité aux caresses. Ces réglages interprètent des tendances et laissent de la place aux réactions individuelles. Voir le [cours de l’université d’Helsinki](https://courses.mooc.fi/org/uh-veterinary-biosciences/courses/me-and-my-cat/chapter-3/feline-personality) et le [portrait du Maine Coon par la CFA](https://cfa.org/breed/maine-coon-cat/).
 

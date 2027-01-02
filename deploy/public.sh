@@ -6,6 +6,11 @@ export CARGO_TARGET_DIR="$PWD/.build/target"
 export RUSTFLAGS="--remap-path-prefix=$HOME=/build"
 export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3}
 version=$(plutil -extract CFBundleShortVersionString raw -o - Info.plist)
+data=${PRALINE_ASSETS:-work/Rust/Praline-Donnees-3D.zip}
+if [[ ! -s "$data" ]]; then
+    echo "Missing model export. Run tools/data.sh or set PRALINE_ASSETS." >&2
+    exit 1
+fi
 target="$CARGO_TARGET_DIR/release"
 mkdir -p .build/public
 stage=$(mktemp -d "$PWD/.build/public/$version.XXXXXX")
@@ -44,7 +49,5 @@ for file in "$lib" "$app/Contents/MacOS/Praline" "$win/Praline.exe" "$win/Ferro/
     echo 'Local build metadata found, refusing to package.' >&2; exit 1
   fi
 done
-(cd "$mac" && zip -qX "$artifacts/Praline-$version-macOS-arm64.zip" \
-  Praline.app/Contents/{Info.plist,MacOS/Praline,Resources/Praline.icns,Resources/{fr,en}.lproj/InfoPlist.strings,_CodeSignature/CodeResources} Ferro/libpraline_ferro.dylib)
-(cd "$win" && zip -qX "$artifacts/Praline-$version-Windows-x64.zip" Praline.exe Ferro/praline_ferro.dll)
+./deploy/archives.sh "$stage" "$version" "$data"
 echo "$artifacts"
