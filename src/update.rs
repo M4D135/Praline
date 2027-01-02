@@ -15,10 +15,12 @@ const LIB: &str = "libpraline_ferro.dylib";
 const APP: &str = "Praline.app";
 const EXE: &str = "Praline.app/Contents/MacOS/Praline";
 const INFO: &str = "Praline.app/Contents/Info.plist";
-const FILES: [&str; 5] = [
+const FILES: [&str; 7] = [
     EXE,
     INFO,
     "Praline.app/Contents/Resources/Praline.icns",
+    "Praline.app/Contents/Resources/en.lproj/InfoPlist.strings",
+    "Praline.app/Contents/Resources/fr.lproj/InfoPlist.strings",
     "Praline.app/Contents/_CodeSignature/CodeResources",
     LIB,
 ];
@@ -190,11 +192,12 @@ impl Updates {
             .unwrap_or(Err("Vérification interrompue"));
         match result {
             Ok(Response::Checked(Some(r))) => {
-                self.message = format!(
-                    "Version {} disponible{}",
-                    r.version,
-                    if r.local.is_some() { " sur ce Mac" } else { "" }
-                );
+                self.message = match (crate::lang::english(), r.local.is_some()) {
+                    (true, true) => format!("Version {} available on this Mac", r.version),
+                    (true, false) => format!("Version {} available", r.version),
+                    (false, true) => format!("Version {} disponible sur ce Mac", r.version),
+                    (false, false) => format!("Version {} disponible", r.version),
+                };
                 self.offer = Some(r);
             }
             Ok(Response::Checked(None)) => {

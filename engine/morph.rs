@@ -158,3 +158,81 @@ pub fn bake(vertices: &[u8], source: &[u8], short: bool) -> Vec<u8> {
     }
     data
 }
+
+// Both the Blender surfaces and the legacy fallback enter here, once on
+// load. Work on the already sculpted breed, before recomputing normals.
+// Preserve the two mass deltas and keep the muzzle and joint pivots fixed.
+pub fn neckline(vertices: &[u8], shapes: &mut [u8], short: bool) {
+    for (vertex, shape) in vertices.chunks_exact(52).zip(shapes.chunks_exact_mut(18)) {
+        let p: [f32; 3] = std::array::from_fn(|k| {
+            f32::from_le_bytes(vertex[4 * k..4 * k + 4].try_into().unwrap())
+        });
+        if p[1] < 0.175 || p[1] > 0.56 || p[2] < 0.1 {
+            continue;
+        }
+        let delta: [f32; 3] = std::array::from_fn(|k| {
+            i16::from_le_bytes([shape[k * 2], shape[k * 2 + 1]]) as f32 / 32767.
+        });
+        let [x, y, z] = std::array::from_fn(|k| p[k] + delta[k]);
+        let front = ramp(0.224, 0.382, z);
+        let jaw = band(y, 0.31, 0.418, 0.431, 0.49) * front;
+        let breast = band(y, 0.18, 0.275, 0.302, 0.465) * front;
+        let median = 1. - ramp(0.01, 0.14, x.abs());
+        let depth = if short { 1. } else { 0.64 };
+        let change = [
+            -x * jaw * 0.110 * depth - x * 0.045 * breast,
+            0.021 * jaw * depth - 0.002 * breast,
+            -0.037 * jaw * depth
+                + (if short { 0.005 } else { 0.003 }) * breast * (0.52 + 0.48 * median),
+        ];
+        for k in 0..3 {
+            let d = ((delta[k] + change[k]) * 32767.).round() as i16;
+            shape[k * 2..k * 2 + 2].copy_from_slice(&d.to_le_bytes());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn adjust(p: [f32; 3], short: bool) -> [f32; 3] {
+        let mut v = [0; 52];
+        for (f, b) in p.iter().zip(v.chunks_exact_mut(4)) {
+            b.copy_from_slice(&f.to_le_bytes());
+        }
+        let mut shape = [81u8; 18];
+        shape[..6].fill(0);
+        neckline(&v, &mut shape, short);
+        assert_eq!(&shape[6..], &[81; 12]);
+        std::array::from_fn(|i| {
+            p[i] + i16::from_le_bytes([shape[2 * i], shape[2 * i + 1]]) as f32 / 32767.
+        })
+    }
+
+    #[test]
+    fn jaw_keeps_its_landmarks_and_the_bib_does_not_fold() {
+        for short in [false, true] {
+            for p in [[0., 0.51, 0.55], [0.064, 0.02, 0.4], [0.03, 0.31, 0.08]] {
+                assert_eq!(adjust(p, short), p);
+            }
+            let throat = adjust([0., 0.41, 0.445], short);
+            assert!(throat[1] > 0.42 && throat[2] < 0.43);
+            // Signed volume of small rest-space cells through the whole patch.
+            for x in [0., 0.04, 0.09] {
+                for iy in 18..52 {
+                    for iz in 22..52 {
+                        let p = [x, iy as f32 / 100., iz as f32 / 100.];
+                        let a = glam::Vec3::from_array(adjust(p, short));
+                        let basis = |k: usize| {
+                            let mut q = p;
+                            q[k] += 0.003;
+                            (glam::Vec3::from_array(adjust(q, short)) - a) / 0.003
+                        };
+                        let volume = basis(0).dot(basis(1).cross(basis(2)));
+                        assert!(volume > 0.18 && volume < 2., "fold at {p:?}: {volume}");
+                    }
+                }
+            }
+        }
+    }
+}

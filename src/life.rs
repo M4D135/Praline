@@ -18,6 +18,7 @@ pub struct Settings {
     pub motion: bool,
     pub auto_check: bool,
     pub awake: bool,
+    pub single_space: bool,
     pub panel: Option<[f32; 2]>,
     pub frames: [Option<[f32; 3]>; 6],
     pub floating: u8,
@@ -36,6 +37,7 @@ impl Default for Settings {
             motion: false,
             auto_check: true,
             awake: false,
+            single_space: false,
             panel: None,
             frames: [None; 6],
             floating: 0,
@@ -363,8 +365,18 @@ impl Life {
         }
         let effort = (dy.abs() / 305.).min(1.);
         let load = 0.3 + 0.24 * effort + fastrand::f32() * 0.105;
-        if dx.abs() < 170. && dy > 55. && self.cat.needs.memory.decision == Some(Explore) {
-            self.wait("look", 0.27 + 0.38 * fastrand::f32());
+        // Sight the actual edge after the last approach step. A running
+        // take-off keeps its momentum. A drop gets a short look down.
+        // An invitation already has a look of its own. Only add the
+        // assessment when exploring independently or leaving a ledge.
+        if dx.abs() <= 212.
+            && dy.abs() > 55.
+            && self.pending_meal.is_none()
+            && matches!(self.cat.needs.memory.decision, Some(Explore | Leave))
+            && self.queue.back().is_none_or(|m| m.clip != "look")
+        {
+            let pause = if dy > 0. { 0.22 + 0.21 * effort } else { 0.19 };
+            self.wait("look", pause + 0.16 * fastrand::f32());
         }
         self.wait("launch", load);
         self.push(
@@ -1305,6 +1317,18 @@ impl Life {
                 9.,
             ];
         }
+        if matches!(self.active.clip, "look" | "launch") {
+            if let Some(step) = self
+                .queue
+                .iter()
+                .take(2)
+                .find(|m| matches!(m.clip, "jump" | "bound"))
+            {
+                let x = (step.x - self.x) * self.dir / self.cfg.size;
+                let rise = (self.y - step.edge.y) / self.cfg.size;
+                return [x, 47. + (rise * 0.47).clamp(-46., 53.)];
+            }
+        }
         if self.cat.needs.memory.pending.is_some() && self.cat.needs.memory.decision == Some(Play) {
             self.target()
         } else {
@@ -1466,7 +1490,11 @@ impl Life {
                     self.walk(self.x + (middle - self.x).clamp(-76. * s, 76. * s), "walk");
                 }
                 let flat = self.variant.is_multiple_of(2);
-                self.wait(if flat { "curl" } else { "settle" }, 1.5);
+                if flat {
+                    self.wait("curl", 2.26 + 0.32 * fastrand::f32());
+                } else {
+                    self.wait("settle", 1.5);
+                }
                 self.wait(
                     if flat { "sleep" } else { "loaf" },
                     14. + 35. * (1. - self.cat.energy) + fastrand::f32() * 9.,
@@ -1907,6 +1935,16 @@ impl Life {
             let k = (2. + (self.mint_style % 3) as f32) * std::f32::consts::TAU;
             return (c, t - 0.82 * (k * t).sin() / k);
         }
+        if matches!(c, "curl" | "uncurl") && !self.has_mint() {
+            return (
+                "nest",
+                if c == "uncurl" {
+                    1. - self.phase
+                } else {
+                    self.phase
+                },
+            );
+        }
         if matches!(c, "rise" | "uncurl") {
             return (if c == "rise" { "settle" } else { "curl" }, 1. - self.phase);
         }
@@ -1977,6 +2015,31 @@ mod tests {
                 c.update(1. / 60.)
             }
             assert_eq!(c.ground, c.floor);
+        }
+    }
+    #[test]
+    fn landing_edge_leads_the_gaze_before_takeoff() {
+        for height in [-104., 104.] {
+            let mut l = pet();
+            l.cat.needs.memory.decision = Some(Explore);
+            l.y -= 210.;
+            l.ground.y = l.y;
+            l.cfg.size = 1.;
+            l.dir = 1.;
+            let e = Edge {
+                x: l.x + 26.,
+                end: l.x + 196.,
+                y: l.y - height,
+            };
+            l.jump(e);
+            l.next();
+            assert_eq!(l.active.clip, "look");
+            l.aim = [-64., 47.];
+            let fix = l.aim_now();
+            assert!(fix[0] > 0. && (fix[1] - 47.) * height > 0.);
+            l.next();
+            assert_eq!(l.active.clip, "launch");
+            assert_eq!(l.aim_now(), fix);
         }
     }
     #[test]
@@ -2449,3 +2512,13 @@ mod tests {
 #[cfg(test)]
 #[path = "behavior.rs"]
 mod behavior;
+
+#[test]
+fn desktop_scope_is_opt_in_and_survives_a_restart() {
+    let mut cfg: Settings = serde_json::from_str(r#"{"desktop":false,"windows":true}"#).unwrap();
+    assert!(!cfg.single_space);
+    cfg.single_space = true;
+    let stored = serde_json::to_vec(&cfg).unwrap();
+    let restored: Settings = serde_json::from_slice(&stored).unwrap();
+    assert!(restored.single_space && restored.windows && !restored.desktop);
+}

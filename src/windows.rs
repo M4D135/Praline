@@ -279,9 +279,13 @@ pub fn prompt() {}
 pub fn pool<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
+pub fn english() -> bool {
+    // Primary language ID, independent of the regional sublanguage.
+    unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() & 0x03ff != 0x0c }
+}
 pub fn alert(e: &str) {
     unsafe {
-        let s: Vec<u16> = e.encode_utf16().chain([0]).collect();
+        let s: Vec<u16> = crate::lang::tr(e).encode_utf16().chain([0]).collect();
         MessageBoxW(null_mut(), s.as_ptr(), w!("Praline"), MB_ICONERROR);
     }
 }

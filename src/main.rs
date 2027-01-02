@@ -11,6 +11,7 @@ mod brain;
 mod depth;
 mod desk;
 mod gesture;
+mod lang;
 mod life;
 mod limbs;
 #[cfg(target_os = "macos")]
@@ -84,7 +85,12 @@ fn read_cat(path: &Path) -> Result<Option<Cat>, String> {
                 let prior = fs::read(previous)
                     .ok()
                     .and_then(|v| serde_json::from_slice(&v).ok())
-                    .ok_or_else(|| format!("Sauvegarde illisible, conservée intacte. {e}"))?;
+                    .ok_or_else(|| {
+                        format!(
+                            "{} {e}",
+                            lang::tr("Sauvegarde illisible, conservée intacte.")
+                        )
+                    })?;
                 let damaged = path.with_extension(format!("illisible-{}.json", now().to_bits()));
                 fs::rename(path, damaged).map_err(|e| e.to_string())?;
                 Ok(Some(prior))
@@ -99,7 +105,7 @@ fn read_cat(path: &Path) -> Result<Option<Cat>, String> {
                 .map(Some)
                 .map_err(|e| e.to_string())
         }
-        Err(e) => Err(format!("Sauvegarde inaccessible. {e}")),
+        Err(e) => Err(format!("{} {e}", lang::tr("Sauvegarde inaccessible."))),
     }
 }
 fn cat_file(id: &str, female: bool) -> PathBuf {
@@ -243,6 +249,7 @@ fn pose(l: &mut Life, a: &mut Actor, dt: f32, pointer: [f32; 2]) -> (RgbaImage, 
         0.36 + l.cat.trust * 0.47 + 0.38 * l.cat.needs.memory.traits[1] - 0.45 * l.cat.stimulation;
     a.character(l.cfg.female, warmth, l.cat.bond.condition as f32);
     a.scale = s;
+    a.carry.follow(l.held.then_some(pointer[0]), l.dir / s, dt);
     a.stride = l.stride().1;
     a.intent = l.intent;
     a.signals = tail::Signals::live(l);
@@ -259,7 +266,10 @@ fn pose(l: &mut Life, a: &mut Actor, dt: f32, pointer: [f32; 2]) -> (RgbaImage, 
     let mut out = cat;
     if !l.held && !matches!(l.active.clip, "jump" | "fall" | "bound") {
         // A soft body shadow plus short contact shadows at the projected pads.
-        let resting = matches!(clip, "loaf" | "sleep" | "curl" | "settle" | "wriggle");
+        let resting = matches!(
+            clip,
+            "loaf" | "sleep" | "curl" | "nest" | "settle" | "wriggle"
+        );
         for y in 381..405 {
             for x in 48..528 {
                 let u = (x as f32 - 288.) * l.dir / 3.;
@@ -435,6 +445,11 @@ fn preview(root: &Path, library: &Path, cats: &[Profile]) -> Result<(), String> 
         assert!(matches!(canvas.hit(tab, 375., 73.), Some(Cmd::Close)));
         assert!(matches!(canvas.hit(tab, 355., 574.), Some(Cmd::AttachAll)));
         if tab == 3 {
+            #[cfg(target_os = "macos")]
+            {
+                assert!(matches!(canvas.hit(3, 224., 175.), Some(Cmd::Space(false))));
+                assert!(matches!(canvas.hit(3, 394., 175.), Some(Cmd::Space(true))));
+            }
             let y = if cfg!(windows) { 235. } else { 322. };
             assert!(matches!(canvas.hit(3, 404., y), Some(Cmd::Awake)));
         }
@@ -447,6 +462,12 @@ fn preview(root: &Path, library: &Path, cats: &[Profile]) -> Result<(), String> 
 }
 fn run() -> Result<(), String> {
     let (root, library) = paths();
+    if !root.join("cats.json").is_file() {
+        return Err("Données manquantes. Installe le dossier data dans Praline/Ferro.".into());
+    }
+    if !library.is_file() && !std::env::args().any(|a| a == "--check-engine") {
+        return Err("Bibliothèque manquante. Vérifie le dossier Ferro.".into());
+    }
     let cats = art::catalog(&root)?;
     #[cfg(target_os = "macos")]
     if std::env::args().any(|a| a == "--check-engine") {
@@ -508,6 +529,8 @@ fn run() -> Result<(), String> {
     }
     let mut host = platform::Host::new();
     let mut cfg = settings();
+    #[cfg(target_os = "macos")]
+    host.set_space(cfg.single_space);
     let mut awake = awake::Awake::default();
     if let Err(message) = awake.set(cfg.awake) {
         cfg.awake = false;
@@ -554,6 +577,10 @@ fn run() -> Result<(), String> {
     let mut wall_clock = now();
     let mut next_scan = 0.;
     let mut suspended = false;
+    #[cfg(windows)]
+    let away = false;
+    #[cfg(target_os = "macos")]
+    let mut away = false;
 
     let mut next_save = 0.;
     let start = Instant::now();
@@ -623,7 +650,30 @@ fn run() -> Result<(), String> {
                 desk.invalidate();
                 suspended = false;
             }
-            if t >= next_scan {
+            #[cfg(target_os = "macos")]
+            {
+                let elsewhere = l.cfg.single_space && host.elsewhere();
+                if elsewhere != away {
+                    away = elsewhere;
+                    ui.away = away;
+                    desk.invalidate();
+                    next_scan = 0.;
+                    wall_clock = now();
+                    if away {
+                        host.silence();
+                        l.sound = None;
+                        pet = false;
+                        l.over_cat = false;
+                        l.touch(None, false, a.muzzle);
+                        if l.held {
+                            l.put_down();
+                        }
+                        displayed = None;
+                        sensor = motion::Motion::default();
+                    }
+                }
+            }
+            if !away && t >= next_scan {
                 let current = now();
                 if current - wall_clock > 60. && !l.pause && current - l.cat.date > 60. {
                     l.cat.absent(current - wall_clock);
@@ -738,6 +788,14 @@ fn run() -> Result<(), String> {
                         l.speed = [-66., 0.];
                         host.hide(1);
                     }
+                    #[cfg(target_os = "macos")]
+                    Cmd::Space(single) => {
+                        host.set_space(single);
+                        l.cfg.single_space = single;
+                        ui.away = false;
+                        desk.invalidate();
+                        next_save = 0.;
+                    }
                     Cmd::Awake => {
                         match awake.set(!l.cfg.awake) {
                             Ok(()) => l.cfg.awake ^= true,
@@ -776,6 +834,14 @@ fn run() -> Result<(), String> {
                 next_scan = 0.;
             }
             desk.paint(&mut ui, &mut host, &l, &cats, t);
+            // Settings stay on all desktops, even while the cat is elsewhere.
+            if away {
+                if next_save <= t && report.is_none() {
+                    persist(&mut l);
+                    next_save = t + if l.save_error { 3. } else { 16. };
+                }
+                return Ok(false);
+            }
             let hit = displayed
                 .as_ref()
                 .is_some_and(|(r, img)| fur(img, *r, x, y));
@@ -917,6 +983,8 @@ fn run() -> Result<(), String> {
             1. / 60.
         } else if suspended {
             0.6
+        } else if away {
+            0.08
         } else if l.pause {
             0.045
         } else if pet || l.held || l.over_cat || l.cfg.toy != 0 {

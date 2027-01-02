@@ -45,8 +45,9 @@ impl Mesh {
         let surface::Surface {
             vertices: mut v,
             indices: i,
-            shapes: shape,
+            shapes: mut shape,
         } = surface::Surface::load(root, id, body)?;
+        morph::neckline(&v, &mut shape, body == "Roux");
         groom_normals(&mut v, &i, &shape);
         let tex = image::open(root.join(format!("{body}.jpg")))
             .map_err(|e| e.to_string())?

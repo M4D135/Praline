@@ -1,0 +1,71 @@
+:root {color-scheme: dark; font: 100%/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #f8f8fa; background: #0c0e14;}
+* {box-sizing: border-box;}
+body {margin: 0; min-height: 100vh; background: radial-gradient(ellipse at 20% 0%, #1d3442, transparent 60%), linear-gradient(160deg, #0c0e14, #10121b);}
+main {max-width: 60rem; padding: 5vw; padding: clamp(1rem, 5vw, 4rem); margin: auto; overflow-wrap: break-word;}
+a {color: #97e8ff; text-underline-offset: .22em;}
+header, .downloads-list > li {display: flex; align-items: center;}
+header > div, .downloads-list > li > div:first-child {min-width: 0; max-width: 100%;}
+header {margin: 0 0 1.25rem; flex-wrap: wrap; gap: 1rem;}
+header img {margin-right: .25rem; border-radius: 1rem; flex: none;}
+h1, h2, h3, p {margin: 0;}
+h1 {font-size: clamp(1.65rem, 5vw, 2.7rem); letter-spacing: -.04em;}
+h2, h3 {font-size: 1.22rem;}
+p {color: #d3d6df;}
+p + p {margin-top: .75rem;}
+a:focus-visible, button:focus-visible, summary:focus-visible {outline: 2px solid #ff3338; outline-offset: 3px;}
+.downloads {margin-top: .75rem;}
+.dl-head {display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem; margin-bottom: 0;}
+.dl-head h2 {margin: 0;}
+/* roux.png 576x432, visible surface x=33..444, y=196..396; flipped horizontally. */
+.cat {width: clamp(135px, 28vw, 270px); aspect-ratio: 448 / 216; overflow: hidden; position: relative; flex: none; margin-bottom: 0;}
+.cat img {position: absolute; left: -24%; top: -83.33%; width: 128.57%; max-width: none; height: auto; transform: scaleX(-1); pointer-events: none; user-select: none;}
+.downloads-list {list-style: none; padding: 0; margin: 0; border: 1px solid #ffffff30; border-radius: 1.3rem; background: #191b23b8;}
+.downloads-list > li {padding: 1.2rem; justify-content: space-between;}
+.downloads-list > li + li {border-top: 1px solid #ffffff25;}
+.downloads-list h3 + p {margin-top: .4rem;}
+.downloads-list p {font-size: .94rem; max-width: 36rem;}
+.actions {display: grid; justify-items: center; margin-left: 1.35rem; grid-gap: .4rem; flex: none;}
+.action {display: inline-block; white-space: nowrap; font-weight: 650; background: #203d4e; border: 1px solid #87deff77; border-radius: .7rem; padding: .55rem .9rem; text-decoration: none;}
+.lang {display: flex; gap: .4rem; margin-left: auto; flex: none;}
+.lang button {font: inherit; font-weight: 650; color: #f8f8fa; background: #203d4e; border: 1px solid #87deff77; border-radius: .6rem; padding: .45rem .7rem; cursor: pointer;}
+.lang button[aria-pressed="true"] {background: #97e8ff; color: #0c0e14; border-color: #97e8ff;}
+.guides h2 {margin: 2.5rem 0 1rem;}
+.guides details {border: 1px solid #ffffff30; border-radius: 1rem; background: #191b23b8; padding: 1rem 1.2rem;}
+.guides details + details {margin-top: 1rem;}
+.guides summary {font-weight: 650; cursor: pointer;}
+.steps {margin: .75rem 0 0; padding-left: 1.2rem;}
+.steps li {display: list-item; padding: 0;}
+.steps li + li {margin-top: .5rem;}
+.guides > p {margin-top: 1rem;}
+footer {margin-top: 2rem;}
+@media (max-width: 600px) {
+  header img {margin-right: 1rem;}
+  header {gap: .55rem;}
+  header img {width: 46px; height: 46px; margin: 0;}
+  header p {font-size: .78rem;}
+  .lang button {padding: .38rem .48rem; font-size: .83rem;}
+  .dl-head {flex-wrap: wrap; gap: .25rem;}
+  .cat {margin-left: auto;}
+  .downloads-list > li {align-items: flex-start; flex-direction: column;}
+  .actions {max-width: 100%; margin: .65rem 0 0; justify-items: start;}
+  .action {white-space: normal;}
+}
+
+.lang[hidden] {display: none;}
+.dl-head > div:first-child {padding-bottom: 1.15rem;}
+.dl-head h2 {font-size: 1.55rem; letter-spacing: -.03em; margin-bottom: .35rem;}
+.downloads-list .notice {margin-top: .23rem; font-size: .84rem; color: #c7c9d4;}
+.action {display: inline-flex; align-items: center; justify-content: center; gap: .5rem;}
+.action:hover, .lang button:hover {border-color: #97e8ff; filter: brightness(1.13);}
+.downloads-list li:not(:last-child) .action::before {content: "↓"; font-size: 1.25rem; line-height: 1;}
+.guides summary::marker {color: #97e8ff;}
+@media (min-width: 601px) {
+  .action {min-width: 15.5rem;}
+  .downloads-list > li {padding: 1.15rem 1.45rem;}
+}
+@media (max-width: 600px) {
+  .dl-head > div:first-child {padding: .75rem 0 0;}
+  .cat {width: 9.5rem;}
+  .actions, .action {width: 100%;}
+  header > div:first-of-type {flex: 1;}
+}

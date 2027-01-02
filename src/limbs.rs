@@ -2,6 +2,8 @@
 pub mod blend;
 #[path = "gait.rs"]
 pub mod gait;
+#[path = "instinct.rs"]
+pub mod instinct;
 #[path = "petting.rs"]
 pub mod petting;
 #[path = "rig.rs"]
@@ -122,11 +124,17 @@ pub fn solve(
     variant: usize,
     target: ([f32; 2], Accent),
 ) {
-    if matches!(clip, "launch" | "land" | "jump" | "bound") {
+    if clip == "swat" {
+        return instinct::bat(m, short, t, variant, target.0, target.1);
+    }
+    if matches!(clip, "launch" | "land" | "jump" | "bound" | "fall") {
         if matches!(clip, "launch" | "land") {
             gait::spring(m, short, clip, t, target.1);
         }
         gait::flight(m, short, clip, t);
+        if clip == "fall" {
+            instinct::brace(m, short, t);
+        }
         return;
     }
     if clip == "embrace" {
@@ -142,7 +150,7 @@ pub fn solve(
     };
     let (aim, accent) = target;
     let up = clip == "reach";
-    let strike = matches!(clip, "reach" | "swat" | "catch");
+    let strike = matches!(clip, "reach" | "catch");
     let planted = matches!(clip, "eat" | "drink" | "belly");
     if !strike && !planted && clip != "groom" {
         return;
@@ -179,11 +187,11 @@ pub fn solve(
         put(m, 55, head * mat(m, 55));
         put(m, 56, Mat4::from_translation(delta * 0.48) * mat(m, 56));
     }
-    if matches!(clip, "swat" | "catch") {
+    if clip == "catch" {
         gait::place(m, short, clip, t, 0., accent);
     }
     for near in [true, false] {
-        if !near && matches!(clip, "swat" | "catch") {
+        if !near && clip == "catch" {
             break;
         }
         let (side, root, elbow, wrist, tip) = if near {
@@ -299,10 +307,8 @@ pub fn solve(
             let low = clip == "catch";
             let height = if up {
                 aim[1].clamp(61., 103.)
-            } else if low {
-                aim[1].clamp(3., 27.)
             } else {
-                aim[1].clamp(25., 60.)
+                aim[1].clamp(3., 27.)
             };
             let cock = Vec2::new(
                 [14., 20., 16., 12., 16.][v] + 2.4 * accent.side,

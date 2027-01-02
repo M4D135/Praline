@@ -580,8 +580,20 @@ pub fn spring(m: &mut [f32], short: bool, clip: &str, t: f32, accent: Accent) {
     let clearance = 0.212 - up.dot(shoulder);
     let shift_y =
         offset.max(clearance) + (0.041 - (offset - clearance).abs()).max(0.).powi(2) / 0.164;
+    // Gather the haunches over the fixed hind prints before driving
+    // the trunk forward. On impact the forelegs take the load first.
+    let recoil = if launch {
+        -0.044 * smooth(t / 0.43) * smooth((0.82 - t) / 0.38)
+    } else {
+        0.037 * smooth(t / 0.27) * smooth((0.91 - t) / 0.64)
+    };
     for j in 0..57 {
-        shift(m, j, up * shift_y);
+        let w = match j {
+            55 | 56 => 0.51,
+            12..=27 => 0.84,
+            _ => 1.,
+        };
+        shift(m, j, up * shift_y + Vec3::Z * (recoil * w));
     }
     m[920] = -0.009;
     let mut keys = [0.; 928];

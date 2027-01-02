@@ -67,9 +67,8 @@ fn span(from: &str, to: &str) -> f32 {
         (_, "lift" | "held" | "reach") => 0.135,
         ("reach" | "swat" | "catch", "launch") => 0.195,
         (_, "swat" | "catch" | "launch" | "run" | "sprint") => 0.138,
-        ("sleep" | "loaf" | "curl" | "settle", _) | (_, "sleep" | "loaf" | "curl" | "settle") => {
-            0.38
-        }
+        ("sleep" | "loaf" | "curl" | "nest" | "settle", _)
+        | (_, "sleep" | "loaf" | "curl" | "nest" | "settle") => 0.38,
         (_, "groom" | "wriggle" | "embrace" | "arch" | "nuzzle" | "rub") => 0.295,
         (_, "walk" | "stalk" | "turn") => 0.175,
         _ => 0.211,

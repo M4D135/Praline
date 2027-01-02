@@ -1,6 +1,7 @@
 use crate::{
     art::Profile,
     brain::{self, SIGNALS, TRAITS},
+    lang::{english, tr},
     life::Life,
     surface::Rect,
 };
@@ -44,6 +45,8 @@ pub enum Cmd {
     Size(f32),
     Toggle(usize),
     Awake,
+    #[cfg(target_os = "macos")]
+    Space(bool),
     Toy(usize),
     #[cfg(target_os = "macos")]
     Grant,
@@ -76,9 +79,16 @@ const WISH: [&str; 8] = [
     "Explorer",
     "Marquer",
 ];
+macro_rules! localized {
+    ($fr:literal, $en:literal $(, $arg:expr)* $(,)?) => {
+        if english() { format!($en $(, $arg)*) } else { format!($fr $(, $arg)*) }
+    }
+}
 fn score(v: f32) -> String {
     if v.abs() < 0.005 {
-        "0,00".into()
+        tr("0,00").into()
+    } else if english() {
+        format!("{v:+.2}")
     } else {
         format!("{v:+.2}").replace('.', ",")
     }
@@ -108,6 +118,8 @@ pub struct Ui {
     buttons: Vec<(Rect, Cmd)>,
     pub tab: usize,
     pub floating: bool,
+    #[cfg(target_os = "macos")]
+    pub away: bool,
     pub detached: u8,
     pub wish: Option<usize>,
     #[cfg(target_os = "macos")]
@@ -205,6 +217,8 @@ impl Ui {
             buttons: vec![],
             tab: 0,
             floating: false,
+            #[cfg(target_os = "macos")]
+            away: false,
             detached: 0,
             wish: None,
             #[cfg(target_os = "macos")]
@@ -266,6 +280,7 @@ impl Ui {
     }
     #[allow(clippy::too_many_arguments)] // A single, explicit call per label.
     fn text(&mut self, x: i32, y: i32, size: i32, c: u32, s: &str, bold: bool, max: i32) {
+        let s = tr(s);
         let font = &self.fonts[bold as usize];
         let mut scale = size as f32 * 2.19;
         let f = font.as_scaled(scale);
@@ -297,6 +312,7 @@ impl Ui {
     }
     fn btn(&mut self, r: [i32; 4], text: &str, cmd: Cmd, selected: bool) {
         let [x, y, w, h] = r;
+        let text = tr(text);
         let tab = matches!(cmd, Cmd::Tab(_)) && y == 58;
         let toggle = matches!(cmd, Cmd::Toggle(_) | Cmd::Awake);
         if tab {
@@ -310,7 +326,7 @@ impl Ui {
                 y,
                 w,
                 h,
-                if toggle { 13 } else { 7 },
+                if toggle { h / 2 } else { 7 },
                 match (selected, toggle) {
                     (true, true) => 0xd2f6ec,
                     (true, false) => BLUE,
@@ -476,7 +492,11 @@ impl Ui {
             377,
             13,
             SUB,
-            &format!("128 neurones  ·  activité {activity:.2}").replace('.', ","),
+            &if english() {
+                format!("128 neurons  ·  activity {activity:.2}")
+            } else {
+                format!("128 neurones  ·  activité {activity:.2}").replace('.', ",")
+            },
             false,
             204,
         );
@@ -520,7 +540,7 @@ impl Ui {
             422,
             14,
             SUB,
-            &format!("Origine  ·  {source}"),
+            &localized!("Origine  ·  {}", "Source  ·  {}", tr(source)),
             false,
             296,
         );
@@ -554,7 +574,13 @@ impl Ui {
         self.text(158, 161, 13, SUB, "INTENSITÉ", true, 111);
         let heading = self.emotion.map_or_else(
             || "EFFET DE L’HUMEUR".to_owned(),
-            |idx| format!("EFFET · {}", crate::affect::NAMES[idx].to_uppercase()),
+            |idx| {
+                localized!(
+                    "EFFET · {}",
+                    "EFFECT · {}",
+                    tr(crate::affect::NAMES[idx]).to_uppercase()
+                )
+            },
         );
         self.text(319, 161, 13, SUB, &heading, true, 136);
         for (j, &name) in WISH.iter().enumerate() {
@@ -616,7 +642,7 @@ impl Ui {
             481,
             15,
             INK,
-            &format!("{}  ·  {}", crate::affect::NAMES[i], WISH[k]),
+            &format!("{}  ·  {}", tr(crate::affect::NAMES[i]), tr(WISH[k])),
             true,
             276,
         );
@@ -757,7 +783,7 @@ impl Ui {
                     123,
                     20,
                     INK,
-                    &format!("{}  ›", cats[id].title),
+                    &format!("{}  ›", tr(&cats[id].title)),
                     true,
                     195,
                 );
@@ -767,7 +793,7 @@ impl Ui {
                     164,
                     12,
                     BLUE,
-                    &format!("{} · {}", cat.bond.shape(), cat.bond.temperament()),
+                    &format!("{} · {}", tr(cat.bond.shape()), tr(cat.bond.temperament())),
                     true,
                     195,
                 );
@@ -856,7 +882,7 @@ impl Ui {
                     114,
                     13,
                     MINT,
-                    &format!("{} décisions", b.decisions),
+                    &localized!("{} décisions", "{} decisions", b.decisions),
                     true,
                     143,
                 );
@@ -913,8 +939,8 @@ impl Ui {
                     INK,
                     &format!(
                         "{}  →  {}",
-                        brain::cue_name(&b.reason),
-                        b.decision.map(|a| a.label()).unwrap_or("Observation")
+                        tr(brain::cue_name(&b.reason)),
+                        tr(b.decision.map(|a| a.label()).unwrap_or("Observation"))
                     ),
                     true,
                     314,
@@ -925,7 +951,12 @@ impl Ui {
                     421,
                     14,
                     INK,
-                    &format!("{} expériences  ·  {} mises à jour", b.count, b.steps),
+                    &localized!(
+                        "{} expériences  ·  {} mises à jour",
+                        "{} experiences  ·  {} updates",
+                        b.count,
+                        b.steps
+                    ),
                     true,
                     317,
                 );
@@ -938,9 +969,10 @@ impl Ui {
                     &b.last
                         .as_ref()
                         .map(|v| {
-                            format!(
+                            localized!(
                                 "{}  {:+.1} pts   ·   erreur {:+.2}",
-                                brain::cue_name(v),
+                                "{}  {:+.1} pts   ·   error {:+.2}",
+                                tr(brain::cue_name(v)),
                                 b.change * 100.,
                                 b.error
                             )
@@ -969,7 +1001,12 @@ impl Ui {
                     147,
                     14,
                     SUB,
-                    &format!("{} contacts en {} séquences de jeu", b.contacts, b.attempts),
+                    &localized!(
+                        "{} contacts en {} séquences de jeu",
+                        "{} hits in {} play sessions",
+                        b.contacts,
+                        b.attempts
+                    ),
                     false,
                     440,
                 );
@@ -1122,7 +1159,7 @@ impl Ui {
                     285,
                     16,
                     INK,
-                    &format!("Corpulence  ·  {}", bond.shape()),
+                    &localized!("Corpulence  ·  {}", "Build  ·  {}", tr(bond.shape())),
                     true,
                     410,
                 );
@@ -1150,8 +1187,9 @@ impl Ui {
                     373,
                     12,
                     SUB,
-                    &format!(
+                    &localized!(
                         "{} changement{}",
+                        "{} change{}",
                         bond.history.len(),
                         if bond.history.len() > 1 { "s" } else { "" }
                     ),
@@ -1207,6 +1245,21 @@ impl Ui {
                         cfg.size == *s,
                     )
                 }
+                #[cfg(target_os = "macos")]
+                {
+                    self.text(22, 169, 16, INK, "Bureaux", true, 140);
+                    self.btn([170, 163, 142, 27], "Tous", Space(false), !cfg.single_space);
+                    self.btn(
+                        [319, 163, 143, 27],
+                        if self.away {
+                            "Faire venir ici"
+                        } else {
+                            "Celui-ci"
+                        },
+                        Space(true),
+                        cfg.single_space && !self.away,
+                    );
+                }
                 let rows = [
                     #[cfg(target_os = "macos")]
                     ("Icônes du Bureau", cfg.desktop, Toggle(0)),
@@ -1222,10 +1275,15 @@ impl Ui {
                     ("Garder le PC éveillé", cfg.awake, Awake),
                 ];
                 for (i, (label, on, command)) in rows.into_iter().enumerate() {
-                    let y = 165 + i as i32 * 29;
-                    self.text(22, y + 6, 16, INK, label, true, 295);
+                    let (top, step) = if cfg!(target_os = "macos") {
+                        (195, 24)
+                    } else {
+                        (165, 29)
+                    };
+                    let y = top + i as i32 * step;
+                    self.text(22, y + (step - 18) / 2, 16, INK, label, true, 295);
                     self.btn(
-                        [361, y, 100, 26],
+                        [361, y, 100, step - 2],
                         if on { "Activé" } else { "Désactivé" },
                         command,
                         on,
@@ -1265,7 +1323,10 @@ impl Ui {
                         &if ax == -2 || !cfg.inside {
                             "Exploration interne désactivée".into()
                         } else {
-                            format!("Accès autorisé   ·   {ax} appuis internes")
+                            localized!(
+                                "Accès autorisé   ·   {ax} appuis internes",
+                                "Allowed   ·   {ax} in-app ledges"
+                            )
                         },
                         true,
                         403,
@@ -1278,8 +1339,9 @@ impl Ui {
                     378,
                     14,
                     INK,
-                    &format!(
+                    &localized!(
                         "{} appuis visibles    ·    {} à portée",
+                        "{} visible ledges    ·    {} in reach",
                         life.edges.len(),
                         life.reachable
                     ),
@@ -1293,7 +1355,11 @@ impl Ui {
                     } else if !life.motion_ready {
                         "Accès à l’écran requis dans Réglages Système.".into()
                     } else {
-                        format!("Écran · {} mouvements remarqués", life.motion_count)
+                        localized!(
+                            "Écran · {} mouvements remarqués",
+                            "Screen · {} movements detected",
+                            life.motion_count
+                        )
                     };
                     self.text(35, 401, 13, SUB, &info, false, 410);
                     self.rect(20, 439, 443, 104, 10, CARD);
@@ -1302,7 +1368,11 @@ impl Ui {
                         448,
                         15,
                         INK,
-                        &format!("Mises à jour  ·  Praline {}", crate::update::VERSION),
+                        &localized!(
+                            "Mises à jour  ·  Praline {}",
+                            "Updates  ·  Praline {}",
+                            crate::update::VERSION
+                        ),
                         true,
                         255,
                     );
@@ -1399,8 +1469,9 @@ impl Ui {
                         304,
                         13,
                         SUB,
-                        &format!(
+                        &localized!(
                             "Départ {:+.1}    ·    Variation {:+.1} pts",
+                            "Start {:+.1}    ·    Change {:+.1} pts",
                             100. * first.before,
                             v - 100. * first.before
                         ),
@@ -1508,7 +1579,12 @@ impl Ui {
                         311,
                         12,
                         SUB,
-                        &format!("n° {} – {}", samples[0].n, samples.last().unwrap().n),
+                        &localized!(
+                            "n° {} – {}",
+                            "#{} – {}",
+                            samples[0].n,
+                            samples.last().unwrap().n
+                        ),
                         false,
                         127,
                     );
@@ -1531,7 +1607,7 @@ impl Ui {
                     }
                     for (i, q) in samples.iter().rev().take(4).enumerate() {
                         let y = 386 + i as i32 * 31;
-                        self.text(22, y, 13, SUB, &format!("n° {}", q.n), false, 62);
+                        self.text(22, y, 13, SUB, &localized!("n° {}", "#{}", q.n), false, 62);
                         self.text(91, y, 14, INK, brain::cue_name(&q.cue), true, 117);
                         self.text(
                             226,

@@ -48,6 +48,7 @@ pub struct Actor {
     pub angle: f32,
     pub scale: f32,
     pub stride: f32,
+    pub carry: crate::limbs::instinct::Carry,
     pub intent: crate::limbs::gait::Intent,
     pub signals: crate::tail::Signals,
     tail: crate::tail::Tail,
@@ -151,6 +152,7 @@ impl Actor {
                 motion: Default::default(),
                 motion_rng: fastrand::Rng::new(),
                 stride: 0.,
+                carry: Default::default(),
                 intent: Default::default(),
                 signals: Default::default(),
                 tail: Default::default(),
@@ -185,7 +187,8 @@ impl Actor {
         let seated = matches!(clip, "arch" | "nuzzle") && crate::limbs::petting::seated(variant);
         let base = match clip {
             _ if seated => "groom",
-            "nuzzle" => "idle",
+            "nuzzle" | "swat" => "idle",
+            "nest" => "curl",
             "embrace" => "curl",
             "recoil" => "flick",
             _ => clip,
@@ -236,7 +239,10 @@ impl Actor {
         }
         let travel = t;
         let t = self.transfer.phase(t);
-        let time = if seated {
+        let time = if clip == "nest" {
+            let roll = ((t - 0.49) / 0.51).clamp(0., 1.);
+            0.72 + 0.28 * roll * roll * (3. - 2. * roll)
+        } else if seated {
             let u = (t.min(1. - t) / 0.31).clamp(0., 1.);
             0.167 * u * u * (3. - 2. * u)
         } else if clip == "groom" {
@@ -301,6 +307,10 @@ impl Actor {
         }
         let f = self.blend.advance(&self.m, dt);
         crate::limbs::blend::sample(&mut self.m, &self.poses[at..], count, phase);
+        if clip == "nest" {
+            let [start, count, _] = self.clips["settle"];
+            crate::limbs::instinct::nest(&mut self.m, &self.poses[start * 928..], count, t);
+        }
         self.blend.camera(&mut self.m, f);
         let m = &mut self.m;
         // A continuous clock for the rib cage and ears. It must not reset
@@ -334,7 +344,17 @@ impl Actor {
             Vec3::new(-0.065, 0.019, 0.376)
         };
         let start = self.clips["idle"][0] * 928;
-        crate::limbs::expression(m, clip, t, variant, aim, self.motion);
+        if clip == "nest" {
+            let q = ((t - 0.505) / 0.414).clamp(0., 1.);
+            if q > 0. {
+                let ground = m[920];
+                crate::limbs::expression(m, "curl", q, variant, aim, self.motion);
+                let r = q * q * (3. - 2. * q);
+                m[920] = ground * (1. - r) + r * m[920] + 0.12 * r * (1. - r);
+            }
+        } else {
+            crate::limbs::expression(m, clip, t, variant, aim, self.motion);
+        }
         if matches!(clip, "look" | "idle" | "walk" | "sniff") {
             let clock = m[937];
             let phase = (0.94 * clock + 1.32 * (clock * 0.29).sin() + 2.8).cos();
@@ -383,7 +403,7 @@ impl Actor {
         if clip == "jump" && self.angle != 0. {
             crate::limbs::grip_sill(m, t);
         }
-        self.tail.pose(m, self.short, clip, dt, self.signals);
+        self.tail.pose(m, self.short, clip, t, dt, self.signals);
         if matches!(clip, "look" | "focus" | "stalk") {
             let pivot = bone(m, 55).transform_point3(Vec3::new(0., 0.46, 0.38));
             let tilt = ((aim[1] - 55.) / 180.).clamp(-0.26, 0.25);
@@ -395,6 +415,28 @@ impl Actor {
                     * bone(m, i);
                 m[i * 16..][..16].copy_from_slice(&moved.to_cols_array());
             }
+        }
+        if matches!(clip, "launch" | "jump" | "land") && self.angle.abs() < 0.3 {
+            let (goal, weight) = match clip {
+                "launch" => (aim, 0.65 + 0.22 * t),
+                "jump" => ([52., 73. - 64. * t], 0.87),
+                _ => ([52., 12. + 32. * t], 0.87 * (1. - t * t)),
+            };
+            crate::limbs::instinct::sight(m, goal, weight);
+        }
+        if matches!(clip, "focus" | "catch") {
+            crate::limbs::instinct::sight(
+                m,
+                aim,
+                if clip == "focus" {
+                    0.9 * t.min(0.46) / 0.46
+                } else {
+                    0.84
+                },
+            );
+        }
+        if matches!(clip, "lift" | "held") {
+            self.carry.apply(m, clip, t, self.short);
         }
         if self.short && !matches!(clip, "walk" | "stalk" | "run" | "sprint") {
             crate::limbs::support_neck(m);

@@ -40,6 +40,7 @@ fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp Info.plist "$app/Contents/"
 cp Praline.icns "$app/Contents/Resources/"
+cp -R resources/{fr,en}.lproj "$app/Contents/Resources/"
 cp "$CARGO_TARGET_DIR/release/praline" "$app/Contents/MacOS/Praline"
 lib=.build/libpraline_ferro.dylib
 cp "$CARGO_TARGET_DIR/release/libpraline_ferro.dylib" "$lib"
@@ -66,7 +67,7 @@ if [[ -d "$dest" ]]; then codesign --verify "-R=$requirement" "$app"; fi
 # Only the signed client and its matching runtime. Never upload from a build.
 version=$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")
 (cd .build && /usr/bin/zip -q -X -FS "Praline-$version-macOS-arm64.zip" \
-  Praline.app/Contents/{Info.plist,MacOS/Praline,Resources/Praline.icns,_CodeSignature/CodeResources} libpraline_ferro.dylib)
+  Praline.app/Contents/{Info.plist,MacOS/Praline,Resources/Praline.icns,Resources/{fr,en}.lproj/InfoPlist.strings,_CodeSignature/CodeResources} libpraline_ferro.dylib)
 if [[ "${1:-}" == update ]]; then
     inbox="$HOME/Library/Application Support/Praline/Mises à jour"
     mkdir -p "$inbox"

@@ -75,9 +75,14 @@ vertex Out skinMesh(uint i [[vertex_id]], const device Vertex* mesh [[buffer(0)]
         joint = mix(mask,collar,.86);
     }
     if(joint>0.) {
-        float neckWeight=1.-abs(2.*joint-1.);
-        float chestWeight=max(0.,1.-2.*joint)*(dot(realQ,dq[112])<0.?-1.:1.);
-        float skullWeight=max(0.,2.*joint-1.)*(dot(dq[110],dq[112])<0.?-1.:1.);
+        // Smooth the crease where the two linear weight ramps used to
+        // meet. The three influences stay normalized through a head turn.
+        float span=2.*joint-1.;
+        float shoulder=max(0.,.48-abs(span));
+        float share=abs(span)+shoulder*shoulder/1.92;
+        float neckWeight=1.-share;
+        float chestWeight=(share-span)*.5*(dot(realQ,dq[112])<0.?-1.:1.);
+        float skullWeight=(share+span)*.5*(dot(dq[110],dq[112])<0.?-1.:1.);
         realQ=realQ*chestWeight+neckWeight*dq[112]+skullWeight*dq[110];
         dualQ=dualQ*chestWeight+neckWeight*dq[113]+skullWeight*dq[111];
     }
@@ -290,7 +295,13 @@ fragment float4 fur(Out v [[stage_in]], texture2d<float> tex [[texture(0)]], con
     float3 ginger = mix(float3(0.48,0.222,0.094),float3(0.861,0.532,0.282),smoothstep(0.02,0.47,luma));
     ginger = mix(ginger,float3(1.0,0.783,0.483),smoothstep(0.4,0.79,luma));
     float bib = smoothstep(0.58,0.83,luma) * (1.-smoothstep(0.07,0.185,base.r-base.b));
-    ginger = mix(ginger,float3(1.,0.96,0.85),bib);
+    // A soft edge to the bib, narrower towards the cheeks. Warm the
+    // short down that catches the light under the mandible.
+    float chin = smoothstep(.33,.412,v.rest.y)*(1.-smoothstep(.435,.49,v.rest.y))
+                *smoothstep(.30,.405,v.rest.z);
+    float collar = smoothstep(.015,.083,abs(v.rest.x));
+    ginger = mix(ginger,float3(1.,0.96,0.85),bib*(1.-chin*(.18+.31*collar)));
+    light *= 1.-.14*chin*(.45+.55*collar);
     float keep = max(1.0-smoothstep(0.038,0.153,luma),smoothstep(0.02,0.1,base.g-base.r));
     ginger = mix(ginger,base,keep*smoothstep(.44,.49,v.rest.y)*smoothstep(.425,.48,v.rest.z));
     float rim = 1.-saturate(abs(dot(n,v.eye)));

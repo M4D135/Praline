@@ -4,6 +4,10 @@ Praline est un chat de bureau autonome pour Mac Apple Silicon. Le bouton en form
 
 <img src="Portraits/Roux.png" width="270" alt="Gouttière roux"> <img src="Portraits/Maine.png" width="270" alt="Maine Coon">
 
+**[Télécharger Praline pour Mac ou Windows](https://cat.estrasse.fr/)** · [English](https://cat.estrasse.fr/?lang=en) · [SHA-256](https://cat.estrasse.fr/telechargements/SHA256SUMS)
+
+Pour une première installation, télécharger le client et les données 3D communes. Les deux clients suivent la langue de l’interface système au démarrage. Toute variante du français sélectionne le français, les autres langues sélectionnent l’anglais. Changer de langue conserve les préférences et la mémoire du chat.
+
 ## Prise en main
 
 - **Mon chat** indique la satiété, l’hydratation, l’énergie et le lien durable avec toi. Clique sur le portrait pour choisir un profil. Les gamelles se vident pendant le repas et la boisson.
@@ -16,6 +20,10 @@ Praline est un chat de bureau autonome pour Mac Apple Silicon. Le bouton en form
 - **Appeler** invite le chat à venir près du panneau sur son appui actuel. Le score du réseau, la confiance, le repos, le besoin de compagnie et le délai depuis le dernier appel influencent sa réponse. Il peut ignorer l’appel, venir silencieusement ou miauler. Un refus laisse son activité en cours se poursuivre. Après un appel accepté, le premier contact, jeu ou soin dans les douze secondes alimente la préférence **Appels**. L’absence de suite ne compte pas comme un échec. Pour attirer son attention ailleurs, fais deux allers-retours horizontaux du pointeur sans cliquer, même à distance. En plein saut, il attend la réception. Il peut aussi s’intéresser spontanément au pointeur. Le laser, la plume et la pelote sont facultatifs. Fais glisser la pelote et relâche-la en mouvement pour la lancer.
 - **Son actif / Son coupé** est accessible dans tous les onglets. Ce bouton interrompt le son en cours et mémorise le choix pour tous les profils. Le volume du système reste inchangé.
 - **Réglages** permet de choisir les trois tailles, les sons et les appuis. Les facteurs de taille sont 1, 1,6 et 2,25. Le bouton Pause suspend le personnage.
+
+## Bureaux macOS
+
+Dans **Réglages → Bureaux**, **Tous** laisse Praline visible sur les différents espaces. Passe sur le bureau souhaité et clique sur **Celui-ci** pour y fixer le chat et ses accessoires. Sur un autre bureau, le bouton devient **Faire venir ici**. Pendant que le chat est ailleurs, il ne suit pas le pointeur et ne cherche pas de nouveaux appuis. Les panneaux de contrôle restent disponibles. Le mode est enregistré. Après une relance en mode individuel, Praline utilise le bureau actif au lancement.
 
 ## Fenêtres indépendantes
 
@@ -83,9 +91,13 @@ Ferro/data/cats.json
 Ferro/data/…
 ```
 
-Le client Windows utilise Direct3D 11, les polices Segoe UI et les API système de Windows. Il partage la simulation, le catalogue, les soins, les jouets, les animations, les préférences et les graphiques. Sous Windows, seuls le sol et les rebords des fenêtres sont pris en charge. Le panneau possède son propre fond. La version 1.5.0 a été compilée pour Windows x64 depuis macOS. Les deux shaders HLSL ont passé la validation avec glslang. L’exécution sur PC et le rendu Direct3D restent à vérifier.
+Le client Windows utilise Direct3D 11, les polices Segoe UI et les API système de Windows. Il partage la simulation, le catalogue, les soins, les jouets, les animations, les préférences et les graphiques. Sous Windows, seuls le sol et les rebords des fenêtres sont pris en charge. Le panneau possède son propre fond. La version 1.5.2 a été compilée pour Windows x64 depuis macOS. Les deux shaders HLSL ont passé la validation avec glslang. L’exécution sur PC et le rendu Direct3D restent à vérifier.
+
+Le paquet public Mac est signé ad hoc et non notarié. macOS peut en bloquer le lancement. La mise à jour automatique exige une identité Apple vérifiable et ne s’applique donc pas à ce paquet. Pour changer de version publique, quitter Praline et remplacer ensemble le programme et la bibliothèque FERRO. Conserver les données 3D compatibles et les sauvegardes.
 
 ## Compilation et vérification
+
+Après préparation des sources de FERRO par `build.sh` et installation de la chaîne Windows, `deploy/public.sh` fabrique les deux clients depuis les produits Cargo, dans un répertoire isolé sous `.build/public`. Les fichiers de développement signés restent locaux. Pour publier, vérifier les deux archives ainsi que les données 3D séparées, fournir leurs empreintes dans `telechargements/SHA256SUMS` et servir le contenu de `deploy/web` à la racine.
 
 Utiliser Rust, Cargo, les outils de développement d’Apple et une copie de FERRO à `~/Projects/ferro` ou dans le chemin défini par `FERRO`. Le script extrait dans `.build` les modules de la révision `ccae9c61ddc89282ed6a51975be68ee4af51bba0`. La compilation et le formatage de Praline n’écrivent pas dans le dépôt FERRO.
 
@@ -145,7 +157,11 @@ Le test `all_blender_armatures_are_distinct_and_plant_their_paws` vérifie les 9
 
 ## Modèles et animation
 
+La version 1.5.2 retravaille les gestes observés dans la [séquence de référence](https://x.com/tuncerdeniz/status/2139218286835642583/video/1). Avant de frapper, le chat transfère son poids sur l’autre patte et plie le poignet. En vol, les antérieurs se préparent à la réception. Quand on le transporte, le corps suit le mouvement de la main avec un retard amorti. Avant de dormir, le chat replie les pattes, marque une pause, puis se roule sur le côté.
+
 Le code applicatif et la bibliothèque dynamique sont en Rust. FERRO pilote les passes GPU, le suivi amorti et le balayage entre la patte et le jouet. Le code des shaders utilise Metal sur Mac et sa traduction HLSL sous Windows. Les règles de comportement, les appuis du bureau et les commandes natives sont gérés par Praline.
+
+En version 1.5.2, FERRO resserre le dessous de la mâchoire et raccorde la gorge au sternum avant de recalculer les normales. La correction est appliquée une seule fois au chargement, en conservant les variations de corpulence. Le poids de chaque articulation varie progressivement sur la peau entre la poitrine, le cou et la tête.
 
 Les 90 profils disposent chacun d’une surface triangulée dans `data/Meshes/<id>.mesh`. Les maillages sont dérivés de deux modèles sources. La sculpture change selon les proportions du profil, puis meshoptimizer recalcule la triangulation en tenant compte des coutures UV, des normales, des yeux et des doigts. Dans Blender, les sommets des coutures sont soudés et les arêtes des épaules et de la gorge sont lissées localement. Sur le gouttière roux, la sculpture distingue les oreilles, le museau, la nuque, les omoplates, le sternum et les coussinets. Pour les 90 profils, la sculpture et les poids de déformation suivent les repères du squelette et la longueur des membres. Le sternum reste lié à la cage thoracique quand les coudes bougent séparément. Les quatre coussinets sont ramenés au sol dans la pose de repos. La surface de repos du roux compte 208 991 sommets et 417 991 triangles dans Blender 5.3.1 sur Mac ARM64. Les sommets par couture sont dédoublés à l’export GPU.
 

@@ -61,7 +61,15 @@ pub struct Tail {
     clock: f32,
 }
 impl Tail {
-    pub fn pose(&mut self, m: &mut [f32], short: bool, clip: &str, dt: f32, signals: Signals) {
+    pub fn pose(
+        &mut self,
+        m: &mut [f32],
+        short: bool,
+        clip: &str,
+        beat: f32,
+        dt: f32,
+        signals: Signals,
+    ) {
         let s = &mut self.state;
         let follow = |x: &mut f32, y: f32, r: f32| *x += (y - *x) * (1. - (-dt.max(0.) * r).exp());
         let target = match clip {
@@ -158,6 +166,12 @@ impl Tail {
             yaw *= 1. - 0.73 * hunt;
             yaw += warn * (0.46 + 0.62 * k) * (phase * 6.78).sin() + 0.31 * twitch;
             yaw += 0.12 * greet * k * (phase * 4.11).sin() + 0.31 * s.wary;
+            if matches!(clip, "swat" | "catch") {
+                let u = ((beat - 0.104 * k) / 0.89).clamp(0., 1.);
+                let dip = (std::f32::consts::PI * u).sin().powi(2);
+                pitch -= dip * (0.39 + 0.28 * k);
+                yaw += dip * 0.68 * k;
+            }
             if moving {
                 // Carry the line of the lumbar spine through the tail root.
                 // The distal half rises as a counterbalance during collection.

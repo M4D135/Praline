@@ -50,6 +50,14 @@ impl Box2 {
         Rect::new(self.x as f32, self.y as f32, self.w as f32, self.h as f32)
     }
 }
+pub fn english() -> bool {
+    unsafe {
+        let languages: Id = msg_send![class!(NSLocale), preferredLanguages];
+        let first: Id = msg_send![languages, firstObject];
+        let tag: *const std::ffi::c_char = msg_send![first, UTF8String];
+        tag.is_null() || !crate::lang::french(&std::ffi::CStr::from_ptr(tag).to_string_lossy())
+    }
+}
 fn ns(s: &str) -> CFString {
     CFString::new(s)
 }
@@ -174,6 +182,11 @@ unsafe fn status() {
 }
 #[path = "surface_mac.rs"]
 mod surface_mac;
+// AppKit NSWindowCollectionBehavior: stationary, ignoresCycle, fullScreenAuxiliary.
+// Only the two pet windows opt out of canJoinAllSpaces.
+const PANEL_BEHAVIOR: usize = (1 << 4) | (1 << 6) | (1 << 8);
+const ALL_SPACES: usize = 1;
+const MOVE_TO_ACTIVE: usize = 1 << 1;
 struct Panel {
     surface: surface_mac::Frames,
     layer: Id,
@@ -203,7 +216,7 @@ impl Panel {
         let _: () = msg_send![w,setHidesOnDeactivate:NO];
         let _: () = msg_send![w,setIgnoresMouseEvents:YES];
         let _: () = msg_send![w,setLevel:level];
-        let _: () = msg_send![w,setCollectionBehavior:337usize];
+        let _: () = msg_send![w,setCollectionBehavior:(PANEL_BEHAVIOR | ALL_SPACES)];
         let a: Id = msg_send![class!(NSImageView), alloc];
         let view: Id = msg_send![a,initWithFrame:rect];
         let _: () = msg_send![view,setImageScaling:1usize];
@@ -368,6 +381,38 @@ impl Host {
             }
         }
     }
+    pub fn set_space(&self, single: bool) {
+        unsafe {
+            for panel in &self.panels[..2] {
+                let w = panel.window;
+                let visible: BOOL = msg_send![w, isVisible];
+                if single && visible == YES {
+                    let _: () = msg_send![w,orderOut:NIL];
+                    let _: () =
+                        msg_send![w,setCollectionBehavior:(PANEL_BEHAVIOR | MOVE_TO_ACTIVE)];
+                    let _: () = msg_send![w, orderFrontRegardless];
+                }
+                let flags = if single {
+                    PANEL_BEHAVIOR
+                } else {
+                    PANEL_BEHAVIOR | ALL_SPACES
+                };
+                let _: () = msg_send![w,setCollectionBehavior:flags];
+            }
+        }
+    }
+
+    pub fn elsewhere(&self) -> bool {
+        // Keep the cat ordered in its Space. An accessory may be hidden
+        // for the whole session, so only the cat is a reliable anchor.
+        let cat = &self.panels[0];
+        if cat.last == Rect::default() {
+            return false;
+        }
+        let active: BOOL = unsafe { msg_send![cat.window, isOnActiveSpace] };
+        active == NO
+    }
+
     pub fn pump(&self) -> (f32, f32, u32, bool) {
         unsafe {
             let mut taps = 0usize;
@@ -551,7 +596,7 @@ pub fn alert(e: &str) {
     unsafe {
         let a: Id = msg_send![class!(NSAlert), new];
         let _: () = msg_send![a,setMessageText:obj(&ns("Praline"))];
-        let _: () = msg_send![a,setInformativeText:obj(&ns(e))];
+        let _: () = msg_send![a,setInformativeText:obj(&ns(crate::lang::tr(e)))];
         let _: i64 = msg_send![a, runModal];
     }
 }

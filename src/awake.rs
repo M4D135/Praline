@@ -49,7 +49,7 @@ mod native {
     }
     pub(super) fn acquire() -> Option<u32> {
         let kind = CFString::new("PreventUserIdleSystemSleep");
-        let reason = CFString::new("Praline - Garder le Mac éveillé");
+        let reason = CFString::new(crate::lang::tr("Praline - Garder le Mac éveillé"));
         let mut id = 0;
         // IOPMLib.h defines kIOPMAssertionLevelOn as 255.
         let result = unsafe {

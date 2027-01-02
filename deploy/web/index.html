@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Télécharger Praline 1.5.2 · Chat de bureau 3D</title>
+  <link rel="icon" href="/icon.png">
+  <link rel="stylesheet" href="/site.css">
+</head>
+<body>
+  <main>
+    <header>
+      <img src="/icon.png" width="68" height="68" alt="">
+      <div>
+        <h1>Praline</h1>
+        <p data-i18n="tagline">Chat de bureau 3D · Version 1.5.2</p>
+      </div>
+      <div class="lang" hidden role="group" aria-label="Choisir la langue" data-i18n-aria="langGroup">
+        <button type="button" data-lang="fr" aria-pressed="true">FR</button>
+        <button type="button" data-lang="en" aria-pressed="false">EN</button>
+      </div>
+    </header>
+
+    <p data-i18n="intro1">Praline explore le rebord de vos fenêtres, joue avec le pointeur et garde en mémoire ses interactions avec vous. Son apprentissage reste sur votre ordinateur.</p>
+
+    <div class="downloads">
+      <div class="dl-head">
+        <div>
+          <h2 data-i18n="downloadsHeading">Téléchargements</h2>
+          <p data-i18n="intro2">Pour commencer, prenez la version de votre système et les données 3D.</p>
+        </div>
+        <div class="cat" aria-hidden="true">
+          <img src="/roux.png" width="576" height="432" alt="">
+        </div>
+      </div>
+
+      <ul class="downloads-list">
+        <li>
+          <div>
+            <h3 data-i18n="macTitle">macOS</h3>
+            <p data-i18n="macDesc">Mac Apple Silicon · macOS 14 ou ultérieur · 3,7 Mo</p>
+            <p class="notice" data-i18n="macNotice">Signature ad hoc, sans notarisation. macOS peut bloquer l’ouverture.</p>
+          </div>
+          <div class="actions">
+            <a class="action" href="/telechargements/Praline-1.5.2-macOS-arm64.zip" data-i18n="macAction">Télécharger pour Mac</a>
+          </div>
+        </li>
+        <li>
+          <div>
+            <h3 data-i18n="winTitle">Windows</h3>
+            <p data-i18n="winDesc">Windows x64 · Direct3D 11 · 5,2 Mo</p>
+            <p class="notice" data-i18n="winNotice">Version expérimentale. Exécution sur PC à confirmer.</p>
+          </div>
+          <div class="actions">
+            <a class="action" href="/telechargements/Praline-1.5.2-Windows-x64.zip" data-i18n="winAction">Télécharger pour Windows</a>
+          </div>
+        </li>
+        <li>
+          <div>
+            <h3 data-i18n="dataTitle">Données 3D partagées</h3>
+            <p data-i18n="dataDesc">90 profils de chats · 645 Mo · Requises sur Mac et Windows. Un seul téléchargement suffit.</p>
+          </div>
+          <div class="actions">
+            <a class="action" href="/telechargements/Praline-3D-1.5.zip" data-i18n="dataAction">Télécharger les données</a>
+          </div>
+        </li>
+        <li>
+          <div>
+            <h3 data-i18n="checksTitle">Vérifier les fichiers</h3>
+            <p data-i18n="checksDesc">Comparez les empreintes SHA-256 des trois archives.</p>
+          </div>
+          <div class="actions">
+            <a class="action" href="/telechargements/SHA256SUMS" data-i18n="checksAction">Voir les empreintes</a>
+          </div>
+        </li>
+      </ul>
+    </div>
+
+    <section class="guides">
+      <h2 data-i18n="guidesHeading">Guides d’installation</h2>
+
+      <details>
+        <summary data-i18n="macGuideSummary">Installer sur Mac</summary>
+        <ol class="steps">
+          <li data-i18n="macStep1">Décompressez les deux fichiers ZIP. Glissez Praline.app dans Applications.</li>
+          <li data-i18n="macStep2">Dans le Finder, appuyez sur ⇧⌘G et ouvrez ~/Library/Application Support/. Créez le dossier Praline s’il manque.</li>
+          <li data-i18n="macStep3">Placez le dossier Ferro fourni dans Praline. Glissez ensuite le dossier data dans Ferro et ouvrez Praline.app.</li>
+          <li data-i18n="macStep4">Pour une mise à jour, quittez Praline et remplacez uniquement l’app et le fichier libpraline_ferro.dylib dans Ferro. Gardez vos sauvegardes dans le dossier Praline.</li>
+        </ol>
+      </details>
+
+      <details>
+        <summary data-i18n="winGuideSummary">Installer sur Windows</summary>
+        <ol class="steps">
+          <li data-i18n="winStep1">Décompressez les deux fichiers ZIP. Gardez Praline.exe et le dossier Ferro côte à côte.</li>
+          <li data-i18n="winStep2">Glissez le dossier data dans Ferro, à côté de praline_ferro.dll.</li>
+          <li data-i18n="winStep3">Ouvrez Praline.exe.</li>
+        </ol>
+      </details>
+
+      <p data-i18n="appLangNote">Praline utilise le français ou l’anglais selon la langue du système.</p>
+    </section>
+
+    <footer>
+      <p><span data-i18n="footerNote">Praline 1.5.2 · Code source sur</span> <a href="https://github.com/M4D135/Praline">GitHub</a></p>
+    </footer>
+  </main>
+  <script src="/site.js" defer></script>
+</body>
+</html>
